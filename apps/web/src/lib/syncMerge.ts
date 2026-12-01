@@ -69,7 +69,8 @@ export function syncChangedFields(conflict: SyncConflict): SyncMergeField[] {
   )
 }
 export function syncResolutionLabel(conflict: SyncConflict, choice: SyncResolution['choice']): string {
-  if (choice === 'keep_both') return '保留双方，新增云端副本'
+  if (choice === 'keep_both')
+    return conflict.remoteSource === 'offline' ? '保留双方，另存离线版本' : '保留双方，新增云端副本'
   if (choice === 'merge') return '按字段合并'
   if (choice === 'keep_local') return conflict.localDeleted ? '保留本机删除' : '整条使用本机'
   return conflict.remoteDeleted

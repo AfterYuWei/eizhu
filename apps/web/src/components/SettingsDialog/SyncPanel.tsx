@@ -1,10 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { CloudSync, RefreshCw } from 'lucide-react'
+import { CloudSync, RefreshCw, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { normalizeCommandError } from '@eizhu/contracts'
 import { syncDiagnostic } from '@/lib/syncExperience'
 import { writeClipboardText } from '@/lib/clipboard'
 import { runDesktopAction } from '@/lib/desktopActions'
+import { workspaceGeneration } from '@/lib/workspaceScope'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -111,12 +112,14 @@ export function SyncPanel() {
                 <span className="settings-field-label">
                   {status ? SYNC_STATUS_LABELS[status.status] : '正在读取同步状态…'}
                 </span>
-                <p className="settings-field-desc">
-                  待同步 {status?.pendingCount ?? 0} 条 · 冲突 {status?.conflictCount ?? 0} 条
-                  {status?.lastConfirmed
-                    ? ` · 最近确认 ${new Date(status.lastConfirmed).toLocaleString()}`
-                    : ''}
-                </p>
+                {status && (
+                  <p className="settings-field-desc">
+                    待同步 {status.pendingCount} 条
+                    {status.lastConfirmed
+                      ? ` · 最近确认 ${new Date(status.lastConfirmed).toLocaleString()}`
+                      : ''}
+                  </p>
+                )}
               </div>
               <Button
                 size="sm"
@@ -128,6 +131,28 @@ export function SyncPanel() {
                 立即同步
               </Button>
             </div>
+            {conflicts.length > 0 && (
+              <div className="settings-field sync-conflict-notice" role="group" aria-label="同步冲突">
+                <div className="settings-field-info">
+                  <span className="settings-field-label">
+                    <TriangleAlert className="sync-conflict-notice-icon" size={14} aria-hidden="true" />
+                    {conflicts.length} 项冲突待处理
+                  </span>
+                  <p className="settings-field-desc">
+                    {status?.unlocked ? '比较两个版本，选择要保留的内容。' : '解锁同步数据后可查看并解决冲突。'}
+                  </p>
+                </div>
+                <Button
+                  className="sync-conflict-resolve"
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy || !status?.unlocked}
+                  onClick={() => setConflictOpen(true)}
+                >
+                  解决冲突
+                </Button>
+              </div>
+            )}
           </div>
           {(error || status?.lastError || account.sessionState === 'reauth_required') && (
             <div className="backup-card">
@@ -203,19 +228,6 @@ export function SyncPanel() {
               )}
             </div>
           )}
-          {!!conflicts.length && (
-            <div className="settings-card" aria-label="冲突管理">
-              <div className="settings-field">
-                <div className="settings-field-info">
-                  <span className="settings-field-label">{conflicts.length} 项冲突待处理</span>
-                  <p className="settings-field-desc">打开合并工作台，比较本机与云端修改，预览后统一应用。</p>
-                </div>
-                <Button size="sm" disabled={busy || !status?.unlocked} onClick={() => setConflictOpen(true)}>
-                  处理冲突
-                </Button>
-              </div>
-            </div>
-          )}
           {!!status?.items.length && (
             <details className="backup-card">
               <summary>查看待同步条目</summary>
@@ -242,8 +254,8 @@ export function SyncPanel() {
         </>
       )}
       <SyncConflictDialog
-        key={account?.loggedIn ? account.user.id : 'offline'}
-        open={conflictOpen && account?.loggedIn === true}
+        key={`${account?.loggedIn ? account.user.id : 'offline'}:${workspaceGeneration()}`}
+        open={conflictOpen && account?.loggedIn === true && status?.unlocked === true}
         onOpenChange={setConflictOpen}
       />
       {MergeMock && (
