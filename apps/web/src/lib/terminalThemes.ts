@@ -386,6 +386,8 @@ export function getTerminalHighlightColors(id: string) {
     return theme.foreground!
   }
   return {
+    prompt: readable(theme.green!),
+    rootPrompt: readable(meta.category === 'light' ? '#92400e' : '#f5a623'),
     error: readable(theme.red!),
     warning: readable(theme.yellow!),
     info: readable(theme.cyan!),

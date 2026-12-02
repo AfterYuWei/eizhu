@@ -5,7 +5,7 @@ interface HighlightOptions {
   theme: string
   logs: boolean
 }
-type Region = 'prompt' | 'command' | 'output'
+type Region = 'prompt' | 'rootPrompt' | 'continuation' | 'command' | 'output'
 interface Boundary {
   marker: IMarker
   cellMarker: IMarker
@@ -38,9 +38,13 @@ export class TerminalHighlighting implements ITerminalAddon {
     this.terminal = terminal
     this.subscriptions = [
       terminal.parser.registerOscHandler(133, (data) => {
-        const code = data.split(';')[0]
-        const region = code === 'A' ? 'prompt' : code === 'B' ? 'command' : code === 'C' ? 'output' : undefined
-        if (region && terminal.buffer.active.type === 'normal') this.capture(region)
+        if (terminal.buffer.active.type !== 'normal') return false
+        const [code, ...params] = data.split(';')
+        if (code === 'A') {
+          if (params.includes('k=s')) this.capture('continuation')
+          else this.capture(params.includes('eizhuPrivilege=root') ? 'rootPrompt' : 'prompt')
+        } else if (code === 'B') this.capture('command')
+        else if (code === 'C') this.capture('output')
         return false
       }),
       terminal.parser.registerCsiHandler({ final: 'J' }, (params) => {
@@ -177,47 +181,59 @@ export class TerminalHighlighting implements ITerminalAddon {
 
   private render() {
     const terminal = this.terminal!
-    if (terminal.buffer.active.type !== 'normal' || !this.options.logs) {
+    if (terminal.buffer.active.type !== 'normal') {
       this.clearDecorations()
       return
     }
     const buffer = terminal.buffer.normal
     const top = buffer.viewportY
     const bottom = Math.min(buffer.length, top + terminal.rows)
+    const { logs } = this.options
+    // Include a short margin when recognizing log words split across a soft wrap.
+    const scanTop = logs ? Math.max(0, top - 8) : top
+    const scanBottom = logs ? Math.min(buffer.length, bottom + 8) : bottom
     const colors = getTerminalHighlightColors(this.options.theme)
     const regions: Array<Position & { region: Region }> = []
-    let initial = this.leadingRegion
+    let region = this.leadingRegion
     for (const boundary of this.boundaries) {
-      if (boundary.marker.line >= bottom) break
       const point = this.position(boundary)
-      if (point.row < top - 8) initial = boundary.region
+      if (point.row < scanTop) region = boundary.region
       else regions.push({ ...point, region: boundary.region })
+      // A prompt may start on screen and end below the viewport.
+      if (point.row >= scanBottom) break
     }
-    // Include a short margin to recognize log words split across a soft wrap.
     const cells: Cell[] = []
     const characters: Array<Cell | undefined> = []
     let text = ''
-    let region = initial
     let next = 0
-    for (let row = Math.max(0, top - 8); row < Math.min(buffer.length, bottom + 8); row++) {
+    for (let row = scanTop; row < scanBottom; row++) {
+      if (!logs && region !== 'prompt' && region !== 'rootPrompt' && (regions[next]?.row ?? scanBottom) > row) continue
       const line = buffer.getLine(row)!
-      if (row > Math.max(0, top - 8) && !line.isWrapped) { text += '\n'; characters.push(undefined) }
+      if (logs && row > scanTop && !line.isWrapped) { text += '\n'; characters.push(undefined) }
       const width = this.wrappedWidth(buffer, row)
       for (let column = 0; column < width; column++) {
         while (next < regions.length && (regions[next].row < row || regions[next].row === row && regions[next].column <= column)) {
           region = regions[next++].region
         }
+        // Require the end marker so an incomplete prompt cannot color later output.
+        const promptColor = regions[next]?.region === 'command'
+          ? region === 'rootPrompt' ? colors.rootPrompt : region === 'prompt' ? colors.prompt : undefined
+          : undefined
+        if (!logs && !promptColor) continue
         const source = line.getCell(column)!
         if (!source.getWidth()) continue
-        const chars = source.getChars() || ' '
+        const chars = source.getChars()
         const cell: Cell = { row, column, width: source.getWidth(), region,
           eligible: source.isFgDefault() && !source.isInvisible() && !source.isInverse() }
+        if (promptColor && cell.eligible && source.isBgDefault() && chars) cell.color = promptColor
         cells.push(cell)
-        text += chars
-        for (let i = 0; i < chars.length; i++) characters.push(cell)
+        if (logs) {
+          text += chars || ' '
+          for (let i = 0; i < Math.max(1, chars.length); i++) characters.push(cell)
+        }
       }
     }
-    if (this.options.logs) {
+    if (logs) {
       for (const match of text.matchAll(/\b(ERROR|FATAL|WARN|WARNING|INFO|DEBUG|TRACE)\b/g)) {
         const color = match[0] === 'ERROR' || match[0] === 'FATAL' ? colors.error
           : match[0] === 'WARN' || match[0] === 'WARNING' ? colors.warning
