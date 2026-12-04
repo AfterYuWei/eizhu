@@ -68,7 +68,8 @@ export function Layout() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [snippetsOpen, setSnippetsOpen] = useState(false)
   const [snippetQuick, setSnippetQuick] = useState<{ target: SnippetTarget | null } | null>(null)
-  const [profileFormOpen, setProfileFormOpen] = useState(false)
+  const [profileForm, setProfileForm] = useState<{ presetGroupId?: string } | null>(null)
+  const openProfileForm = useCallback((presetGroupId?: string) => setProfileForm({ presetGroupId }), [])
   const settingsPage = useDesktopShellStore((s) => s.settingsPage)
   const settingsBackupFiles = useDesktopShellStore((s) => s.settingsBackupFiles)
   const settingsTab = settingsPage ?? 'appearance'
@@ -143,7 +144,7 @@ export function Layout() {
       registerDesktopAction('palette', () => setPaletteOpen((v) => !v)),
       registerDesktopAction('sync-settings', () => openSettings('sync')),
       registerDesktopAction('backup-files', () => openSettings('backup', true)),
-      registerDesktopAction('add-server', () => setProfileFormOpen(true)),
+      registerDesktopAction('add-server', openProfileForm),
       registerDesktopAction('account-settings', () => { const account = useAccountStore.getState().status; if (!account?.loggedIn || account.sessionState === 'reauth_required') useAccountDialogStore.getState().open('login', account?.user?.email); else openSettings('account') }),
       registerDesktopAction('snippets', () => setSnippetsOpen(true)),
       registerDesktopAction('snippet-quick', () => setSnippetQuick({ target: snippetTarget() })),
@@ -159,7 +160,7 @@ export function Layout() {
     }
     document.addEventListener('keydown', handler, true)
     return () => { unregister.forEach((fn) => fn()); document.removeEventListener('keydown', handler, true) }
-  }, [toggleSidebar, openSettings, settingsOpen])
+  }, [toggleSidebar, openSettings, openProfileForm, settingsOpen])
 
   const topControls = <div className="shell-top-controls">
     <ShellIconButton label={`${sidebarHidden ? '展开' : '折叠'}侧栏 (Ctrl/Cmd+Shift+B)`} showTooltip={!sidebarHidden} aria-expanded={sidebarInteractive} aria-controls="desktop-main-sidebar" data-sidebar-preview-trigger={sidebarHidden || undefined}
@@ -191,7 +192,7 @@ export function Layout() {
         </nav>
         <div className="shell-lists">
           <section className="shell-servers" aria-label="服务器">
-            <Sidebar visible={sidebarInteractive && !settingsOpen} onAddServer={() => setProfileFormOpen(true)} />
+            <Sidebar visible={sidebarInteractive && !settingsOpen} onAddServer={openProfileForm} />
           </section>
         </div>
         <div className="shell-sidebar-footer"><AccountMenu onSettings={openSettings} /></div>
@@ -219,7 +220,7 @@ export function Layout() {
           {showControls && <div className="shell-window-controls-space" aria-hidden="true" />}
         </header>
         <div className="shell-workspace-body">
-          <div className="cnt-wrap shell-workspace-content"><WorkspaceContent onAddServer={() => setProfileFormOpen(true)} /></div>
+          <div className="cnt-wrap shell-workspace-content"><WorkspaceContent onAddServer={() => openProfileForm()} /></div>
         </div>
         {terminal && activeTab && !settingsOpen && <ServerStatusBar key={`${workspaceGeneration()}:${activeTab.id}:${activeTab.sessionId}:${activeTab.status}`} tab={activeTab} />}
       </main>
@@ -246,7 +247,7 @@ export function Layout() {
     {showControls && <WindowControls className="shell-window-controls" maximized={maximized} onMinimize={minimize} onToggleMaximize={toggleMaximize} onClose={close} />}
     <TunnelPrompts key={workspaceGeneration()} />
     <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
-    {profileFormOpen && <ProfileForm open onOpenChange={setProfileFormOpen} />}
+    {profileForm && <ProfileForm key={profileForm.presetGroupId} open onOpenChange={(open) => !open && setProfileForm(null)} {...profileForm} />}
     {snippetsOpen && <Suspense fallback={null}><SnippetDialog key={workspaceGeneration()} open onOpenChange={setSnippetsOpen} /></Suspense>}
     {snippetQuick && <SnippetQuickPicker key={workspaceGeneration()} target={snippetQuick.target}
       onClose={() => setSnippetQuick(null)} onManage={() => { setSnippetQuick(null); setSnippetsOpen(true) }} />}

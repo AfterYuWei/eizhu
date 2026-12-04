@@ -35,6 +35,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  vi.useRealTimers()
   host.remove()
   useSessionStore.setState(useSessionStore.getInitialState(), true)
   vi.unstubAllGlobals()
@@ -121,7 +122,8 @@ it('代理端口无效时定位代理页，修正后在测试按钮旁显示结�
   expect(update).toHaveBeenCalledWith('server', expect.objectContaining({ password: '', proxy: expect.not.objectContaining({ password: expect.anything() }) }))
 })
 
-it('鼠标可从测试按钮移入浮层查看指纹，移到其他位置后收起结果', async () => {
+it('结果显示三秒后，鼠标仍可停留在浮层查看指纹，移开后收起', async () => {
+  vi.useFakeTimers()
   vi.mocked(profileApi.test).mockResolvedValue({
     success: false, message: '请先连接并确认主机指纹', latency_ms: 35,
     stages: [{ stage: 'host_key', status: 'warning', message: '尚未信任此主机指纹', fingerprint: 'SHA256:current' }],
@@ -134,17 +136,18 @@ it('鼠标可从测试按钮移入浮层查看指纹，移到其他位置后收�
   await act(async () => {
     trigger.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
     popup.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
-    await new Promise(resolve => setTimeout(resolve, 170))
+    vi.advanceTimersByTime(3000)
   })
   expect(feedback()).toBe(popup)
   await act(async () => {
     popup.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
-    await new Promise(resolve => setTimeout(resolve, 170))
+    vi.advanceTimersByTime(140)
   })
   expect(feedback()).toBeNull()
 })
 
-it('测试未结束时移开鼠标不会弹出旧结果，回到按钮可查看失败原因', async () => {
+it('测试未结束时移开鼠标，失败结果仍自动显示完整三秒', async () => {
+  vi.useFakeTimers()
   let rejectTest!: (error: Error) => void
   vi.mocked(profileApi.test).mockReturnValueOnce(new Promise((_, reject) => { rejectTest = reject }))
   await render(profile)
@@ -153,9 +156,14 @@ it('测试未结束时移开鼠标不会弹出旧结果，回到按钮可查看�
   expect(trigger.textContent).toBe('测试中…')
   await act(async () => {
     trigger.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
-    await new Promise(resolve => setTimeout(resolve, 170))
-    rejectTest(new Error('业务进程已断开'))
+    vi.advanceTimersByTime(4000)
   })
+  expect(feedback()).toBeNull()
+  await act(async () => rejectTest(new Error('业务进程已断开')))
+  expect(feedback()?.textContent).toBe('业务进程已断开')
+  await act(async () => vi.advanceTimersByTime(2999))
+  expect(feedback()?.textContent).toBe('业务进程已断开')
+  await act(async () => vi.advanceTimersByTime(1))
   expect(feedback()).toBeNull()
   await act(async () => trigger.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })))
   expect(feedback()?.textContent).toBe('业务进程已断开')

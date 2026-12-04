@@ -1,7 +1,7 @@
 import { Loading } from '@/components/ui/loading'
 import { ItemSyncBadge } from '@/components/SyncIndicator';
 import { useState,useMemo,useEffect,useRef,type ReactNode } from 'react';
-import { Plus,Edit,Trash2,Server,FolderPlus,FolderEdit,ChevronDown } from 'lucide-react';
+import { Plus,Edit,Trash2,Server,FolderPlus,FolderEdit,ChevronDown,Copy } from 'lucide-react';
 import { ProfileForm } from '@/components/ProfileForm';
 import { GroupForm } from '@/components/Sidebar/GroupForm';
 import { useProfileStore } from '@/store/profile';
@@ -11,6 +11,7 @@ import { useDesktopShellStore } from '@/store/desktopShell';
 import { ShellIconButton } from '@/components/Layout/ShellControls';
 import { DropdownMenu,DropdownMenuTrigger,DropdownMenuContent,DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { toast } from 'sonner';
+import { writeClipboardText } from '@/lib/clipboard';
 import { resolveServerIcon } from '@/lib/serverIcons';
 import { resolveGroupIcon } from '@/lib/groupIcons';
 import { usePointerDrag } from '@/hooks/usePointerDrag';
@@ -24,7 +25,7 @@ import type { Group } from '@/types/group';
 const UNGROUPED_ID = '__ungrouped__';
 export function Sidebar({ onAddServer }: {
     visible?: boolean;
-    onAddServer?: () => void;
+    onAddServer?: (groupId?: string) => void;
 }) {
     const { collapsedGroups, toggleGroup } = useDesktopShellStore();
     const { profiles: rawProfiles, groups: rawGroups, searchQuery, loading, deleteProfile, deleteGroup, updateProfile, } = useProfileStore();
@@ -35,8 +36,7 @@ export function Sidebar({ onAddServer }: {
     // Click-to-select on the server list (single click selects, double connects).
     const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
     // Profile form
-    const [showProfileForm, setShowProfileForm] = useState(false);
-    const [editingProfile, setEditingProfile] = useState<Profile | null>(null);
+    const [profileForm, setProfileForm] = useState<{ profile?: Profile; presetGroupId?: string } | null>(null);
     // Group form
     const [showGroupForm, setShowGroupForm] = useState(false);
     const [editingGroup, setEditingGroup] = useState<Group | null>(null);
@@ -112,8 +112,7 @@ export function Sidebar({ onAddServer }: {
         openTab(profile.id, profile.name, profile.host, profile.port, profile.username, shouldReuseActiveDraft ? activeTab.id : undefined);
     };
     const handleEditProfile = (profile: Profile) => {
-        setEditingProfile(profile);
-        setShowProfileForm(true);
+        setProfileForm({ profile });
         setProfileMenu(null);
     };
     const handleDeleteProfile = (profile: Profile) => {
@@ -139,16 +138,10 @@ export function Sidebar({ onAddServer }: {
         e.stopPropagation();
         setProfileMenu({ x: e.clientX, y: e.clientY, profile });
     };
-    // New servers always default to no group (ungrouped). Grouping is done
-    // afterwards via drag-and-drop or manual selection in the form.
-    const handleAddServer = () => {
-        if (onAddServer) {
-            onAddServer();
-            setBlankMenu(null);
-            return;
-        }
-        setEditingProfile(null);
-        setShowProfileForm(true);
+    const handleAddServer = (groupId?: string) => {
+        if (onAddServer) onAddServer(groupId);
+        else setProfileForm({ presetGroupId: groupId });
+        setGroupMenu(null);
         setBlankMenu(null);
     };
     // Group CRUD
@@ -297,7 +290,7 @@ export function Sidebar({ onAddServer }: {
         <DropdownMenu>
           <DropdownMenuTrigger asChild><ShellIconButton label="新增服务器或分组"><Plus size={15}/></ShellIconButton></DropdownMenuTrigger>
           <DropdownMenuContent data-sidebar-popover align="end">
-            <DropdownMenuItem onSelect={handleAddServer}><Server />新增服务器</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => handleAddServer()}><Server />新增服务器</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => handleAddGroup('')}><FolderPlus />新建分组</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -329,12 +322,19 @@ export function Sidebar({ onAddServer }: {
       {profileMenu && (<SftpContextMenu sidebarPopover x={profileMenu.x} y={profileMenu.y} onClose={() => setProfileMenu(null)} items={[
                 { id: 'connect', label: '连接', icon: <Server size={13}/>, onClick: () => handleConnect(profileMenu.profile) },
                 { id: 'edit', label: '编辑', icon: <Edit size={13}/>, onClick: () => handleEditProfile(profileMenu.profile) },
+                { id: 'copy-ip', label: '复制 IP', icon: <Copy size={13}/>, onClick: () => {
+                    void writeClipboardText(profileMenu.profile.host).then(
+                        () => toast.success('已复制主机地址'),
+                        () => toast.error('复制失败'),
+                    );
+                } },
                 { id: 'divider-delete', label: '', divider: true },
                 { id: 'delete', label: '删除', icon: <Trash2 size={13}/>, danger: true, onClick: () => void handleDeleteProfile(profileMenu.profile) },
             ]}/>)}
 
       {/* Group context menu */}
       {groupMenu && (<SftpContextMenu sidebarPopover x={groupMenu.x} y={groupMenu.y} onClose={() => setGroupMenu(null)} items={[
+                { id: 'add-server', label: '新建服务器', icon: <Server size={13}/>, onClick: () => handleAddServer(groupMenu.group.id) },
                 { id: 'add-child', label: '新建子分组', icon: <FolderPlus size={13}/>, onClick: () => handleAddGroup(groupMenu.group.id) },
                 { id: 'edit', label: '编辑分组', icon: <FolderEdit size={13}/>, onClick: () => handleEditGroup(groupMenu.group) },
                 { id: 'divider-delete', label: '', divider: true },
@@ -343,12 +343,12 @@ export function Sidebar({ onAddServer }: {
 
       {/* Blank-area context menu */}
       {blankMenu && (<SftpContextMenu sidebarPopover x={blankMenu.x} y={blankMenu.y} onClose={() => setBlankMenu(null)} items={[
-                { id: 'add-server', label: '新建服务器', icon: <Server size={13}/>, onClick: handleAddServer },
+                { id: 'add-server', label: '新建服务器', icon: <Server size={13}/>, onClick: () => handleAddServer() },
                 { id: 'add-group', label: '新建分组', icon: <FolderPlus size={13}/>, onClick: () => handleAddGroup('') },
             ]}/>)}
 
       {/* Profile form dialog */}
-      <ProfileForm key={showProfileForm ? `profile-${editingProfile?.id || 'new'}` : 'profile-closed'} open={showProfileForm} onOpenChange={setShowProfileForm} profile={editingProfile}/>
+      {profileForm && <ProfileForm key={profileForm.profile?.id ?? `new-${profileForm.presetGroupId ?? ''}`} open onOpenChange={(open) => !open && setProfileForm(null)} {...profileForm}/>}
 
       {/* Group form dialog */}
       <GroupForm key={showGroupForm ? `group-${editingGroup?.id || `new-${groupFormParent}`}` : 'group-closed'} open={showGroupForm} onOpenChange={setShowGroupForm} group={editingGroup} defaultParentId={groupFormParent}/>

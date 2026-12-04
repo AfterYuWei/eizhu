@@ -54,6 +54,7 @@ function ServerStatusDetails({ data, tab }: { data: ServerInspection; tab: Sessi
             </span>
             <span> GHz</span>
           </div>
+          <div className="server-status-caption">型号 {data.cpu_model || '—'}</div>
           <dl className="server-status-cores">
             {data.cpu_detail.map((value, index) => (
               <div key={index}>

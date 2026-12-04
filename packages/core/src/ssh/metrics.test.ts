@@ -26,7 +26,10 @@ test(
       await writeFile(join(proc, 'net-before'), 'header\nheader\neth0: 10 0 0 0 0 0 0 0 20 0 0 0 0 0 0 0\n')
       await writeFile(join(proc, 'net-after'), 'header\nheader\neth0: 210 0 0 0 0 0 0 0 420 0 0 0 0 0 0 0\n')
       await writeFile(join(proc, 'meminfo'), 'MemTotal: 1000 kB\nMemAvailable: 600 kB\n')
-      await writeFile(join(proc, 'cpuinfo'), 'cpu MHz : 2400\n')
+      await writeFile(join(proc, 'cpuinfo'), 'model name\t: AMD Ryzen 7 7840HS\ncpu MHz : 2400\n')
+      await writeFile(join(bin, 'lscpu'), '#!/bin/sh\nprintf "Architecture: aarch64\\n  Model name: Neoverse-N1\\n"\n', {
+        mode: 0o700,
+      })
       await writeFile(
         join(bin, 'sleep'),
         '#!/bin/sh\ncp "$EIZHU_METRICS_TEST_PROC/stat-after" "$EIZHU_METRICS_TEST_PROC/stat"\ncp "$EIZHU_METRICS_TEST_PROC/net-after" "$EIZHU_METRICS_TEST_PROC/net/dev"\necho "102.0 0" > "$EIZHU_METRICS_TEST_PROC/uptime"\n',
@@ -63,7 +66,18 @@ test(
       if (cpu.kind === 'cpu') {
         assert.deepEqual(cpu.cpu_detail, [20])
         assert.equal(cpu.cpu_mhz, 2400)
+        assert.equal(cpu.cpu_model, 'AMD Ryzen 7 7840HS')
       }
+      await rm(join(proc, 'cpuinfo'))
+      const cpuFallback = parseMetricDetail('cpu', await run(METRIC_COMMANDS.cpu))
+      assert.equal(cpuFallback.kind, 'cpu')
+      assert.equal(cpuFallback.cpu_mhz, 0)
+      assert.equal(cpuFallback.cpu_model, 'Neoverse-N1')
+      await writeFile(join(bin, 'lscpu'), '#!/bin/sh\nexit 1\n')
+      const cpuWithoutModel = parseMetricDetail('cpu', await run(METRIC_COMMANDS.cpu))
+      assert.equal(cpuWithoutModel.kind, 'cpu')
+      assert.equal(cpuWithoutModel.cpu_model, undefined)
+      assert.deepEqual(cpuWithoutModel.cpu_detail, [20])
       const memory = parseMetricDetail('memory', await run(METRIC_COMMANDS.memory))
       assert.equal(memory.kind, 'memory')
       if (memory.kind === 'memory')

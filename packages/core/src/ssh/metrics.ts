@@ -101,6 +101,10 @@ const NETWORK = `awk 'NR>2{n=$1;gsub(/:/,"",n);print n,$2,$10}' /proc/net/dev`
 const MEMORY = `awk '/^MemTotal:/{mt=$2*1024}/^MemAvailable:/{ma=$2*1024;found=1} END{if(!found) exit 1;print "MT",mt;print "MU",mt-ma}' /proc/meminfo`
 const ROOT_DISK = `df -B1 -P / | awk 'NR==2{print "DU",$3;print "DT",$2}'`
 const FREQUENCY = `awk '/cpu MHz/{s+=$4;c++} END{if(c) printf "CM %.2f\\n",s/c;else print "CM 0"}' /proc/cpuinfo`
+const CPU_MODEL = `awk '/^[[:space:]]*([Mm]odel name|cpu model|cpu)[[:space:]]*:/ {
+  sub(/^[^:]*:[[:space:]]*/, "")
+  if (/[^[:space:]]/) { print; exit }
+}'`
 
 // The background sample never enumerates processes, per-core values or volumes.
 export const SUMMARY_COMMAND = `set -e
@@ -119,7 +123,12 @@ export const METRIC_COMMANDS: Record<ServerMetricKind, string> = {
 printf '===CPU1===\\n'; ${CPU_CORES}
 sleep 1
 printf '===CPU2===\\n'; ${CPU_CORES}
-printf '===STATIC===\\n'; ${FREQUENCY}
+printf '===STATIC===\\n'; ${FREQUENCY} 2>/dev/null || :
+cpu_model=$(${CPU_MODEL} /proc/cpuinfo 2>/dev/null || :)
+if [ -z "$cpu_model" ] && command -v lscpu >/dev/null 2>&1; then
+  cpu_model=$(LC_ALL=C lscpu 2>/dev/null | ${CPU_MODEL})
+fi
+printf '===CPU_MODEL===\\n%s\\n' "$cpu_model"
 `,
   memory: `set -e
 printf '===STATIC===\\n'; ${MEMORY}
@@ -236,6 +245,7 @@ export function parseMetricDetail(kind: ServerMetricKind, output: string): Serve
         kind,
         ...cpu,
         cpu_mhz: numericRows(v.STATIC ?? '').get('CM')?.[0] ?? 0,
+        cpu_model: v.CPU_MODEL?.split('\n', 1)[0]?.trim().slice(0, 256) || undefined,
       })
     }
     case 'memory': {

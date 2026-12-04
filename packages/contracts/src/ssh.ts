@@ -184,6 +184,7 @@ export const serverMetricDetailSchema = z.discriminatedUnion('kind', [
     cpu: percent,
     cpu_detail: z.array(percent).max(4096),
     cpu_mhz: nonnegative,
+    cpu_model: z.string().min(1).max(256).optional(),
   }),
   z.strictObject({
     kind: z.literal('memory'),

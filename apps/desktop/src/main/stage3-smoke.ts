@@ -8,6 +8,7 @@ import { SocketReader, proxyHandshake } from '@eizhu/core/ssh/network'
 import { measureDesktopLoad } from './load-smoke.ts'
 import { verifyCompletionUi } from './completion-ui-smoke.ts'
 import { verifyPortMapping } from './port-mapping-smoke.ts'
+import type { ServerMetricDetail } from '@eizhu/contracts'
 import type { ConnectionStatePayload } from '@eizhu/contracts/models/sessionMessage'
 
 /** Synthetic loopback peers only. Runs in the actual packaged Electron process tree. */
@@ -28,7 +29,7 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
   const fixtureInfo =
     '===HOSTNAME===\nstage3-synthetic\n===OS===\nDebian GNU/Linux\n===OS_ID===\ndebian\n===KERNEL===\n6.1\n===ARCH===\nx86_64\n===CPUS===\n2\n===CPUMHZ===\n2400\n'
   const fixtureMetrics =
-    '===TIME1===\n100\n===TIME2===\n101\n===CPU1===\nT 10 0 0 90 0 0 0 0\nC0 10 0 0 90 0 0 0 0\n===CPU2===\nT 30 0 0 170 0 0 0 0\nC0 30 0 0 170 0 0 0 0\n===NET1===\neth0 1 2\n===NET2===\neth0 101 202\n===STATIC===\nMT 1000\nMU 400\nDU 100\nDT 200\nCM 2400\n===PROCESSES===\nMP\t2\t40\tapp\n===VOLUMES===\n/dev/sda 200 100 100 50% /\n'
+    '===TIME1===\n100\n===TIME2===\n101\n===CPU1===\nT 10 0 0 90 0 0 0 0\nC0 10 0 0 90 0 0 0 0\n===CPU2===\nT 30 0 0 170 0 0 0 0\nC0 30 0 0 170 0 0 0 0\n===NET1===\neth0 1 2\n===NET2===\neth0 101 202\n===STATIC===\nMT 1000\nMU 400\nDU 100\nDT 200\nCM 2400\n===CPU_MODEL===\nAMD Ryzen 7 7840HS\n===PROCESSES===\nMP\t2\t40\tapp\n===VOLUMES===\n/dev/sda 200 100 100 50% /\n'
   const tracked = (socket: net.Socket) => {
     sockets.add(socket)
     socket.on('error', () => undefined)
@@ -387,8 +388,9 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
     assert.equal(info.hostname, 'stage3-synthetic')
     assert.equal(metrics.cpu, 20)
     for (const kind of ['cpu', 'memory', 'disk', 'network'] as const) {
-      const selected = await call<{ kind: string }>('serverDetail.getMetricDetail', { sessionId: id, kind })
+      const selected = await call<ServerMetricDetail>('serverDetail.getMetricDetail', { sessionId: id, kind })
       assert.equal(selected.kind, kind)
+      if (selected.kind === 'cpu') assert.equal(selected.cpu_model, 'AMD Ryzen 7 7840HS')
     }
     const files = await call<{ entries: Array<{ name: string }> }>('serverDetail.listFiles', {
       sessionId: detail.session_id,
