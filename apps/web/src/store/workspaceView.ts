@@ -10,6 +10,7 @@ interface WorkspaceViewState {
   vaultOpened: boolean
   portMappingOpened: boolean
   showTerminal: () => void
+  getSftpStore: () => SftpStoreApi
   openSftp: (profileId?: string, path?: string) => Promise<void>
   openVault: () => void
   openPortMapping: () => void
@@ -28,13 +29,18 @@ export const useWorkspaceViewStore = create<WorkspaceViewState>((set, get) => ({
   showTerminal: () => set({ activePage: 'terminal' }),
   openVault: () => set({ activePage: 'vault', vaultOpened: true }),
   openPortMapping: () => set({ activePage: 'port-mapping', portMappingOpened: true }),
-  openSftp: async (profileId, path) => {
+  getSftpStore: () => {
     let store = get().sftpStore
     if (!store) {
       store = createSftpStore({ includeLocalTab: true })
       serversReady = store.getState().loadServers()
+      set({ sftpStore: store })
     }
-    set({ activePage: 'sftp', sftpStore: store })
+    return store
+  },
+  openSftp: async (profileId, path) => {
+    const store = get().getSftpStore()
+    set({ activePage: 'sftp' })
     if (!profileId) return
 
     const ready = serversReady

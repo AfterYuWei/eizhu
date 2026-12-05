@@ -574,6 +574,33 @@ export async function verifyStage4(
       `Promise.race([document.fonts.ready.then(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))),new Promise(resolve=>setTimeout(resolve,250))])`,
     )
     await writeFile(join(root, 'stage4-sftp.png'), (await window.webContents.capturePage()).toPNG())
+    const droppedName = 'external-drop-测试.txt'
+    const droppedFile = join(local, droppedName)
+    await writeFile(droppedFile, '外部拖入')
+    const dropPoint = await window.webContents.executeJavaScript(`(() => {
+      const row = document.querySelector('.sftp-cell-name[title="dest"]').closest('.sftp-row');
+      const { left, top, width, height } = row.getBoundingClientRect();
+      return { x: left + width / 2, y: top + height / 2 };
+    })()`)
+    const dragData = { items: [], files: [droppedFile], dragOperationsMask: 1 }
+    const debuggerApi = window.webContents.debugger
+    debuggerApi.attach('1.3')
+    try {
+      for (const type of ['dragEnter', 'dragOver']) {
+        await debuggerApi.sendCommand('Input.dispatchDragEvent', { ...dropPoint, type, data: dragData })
+      }
+      await wait(async () => await window.webContents.executeJavaScript(
+        `document.querySelector('.sftp-drop-status strong')?.textContent.endsWith('/dest')`,
+      ) || undefined)
+      await debuggerApi.sendCommand('Input.dispatchDragEvent', { ...dropPoint, type: 'drop', data: dragData })
+    } finally {
+      debuggerApi.detach()
+    }
+    const droppedTask = await wait(async () => (await call<Array<{ id: string; file_name: string }>>('sftp.listTransfers', {}))
+      .find((task) => task.file_name === droppedName))
+    await completed(droppedTask.id)
+    assert.equal(await readFile(join(remote, 'dest', droppedName), 'utf8'), '外部拖入')
+    step('electron-external-drop-passed')
     let fileSessions = await call<Array<{ id: string; profile_id: string }>>('sftp.listSessions')
     let uiSession = fileSessions.find((session) => session.profile_id === profileId && session.id !== sessionId)
     assert.ok(uiSession, 'SFTP 页面拥有自己的内部服务器连接')
@@ -668,6 +695,7 @@ export async function verifyStage4(
       staleWindowCloseRejected: true,
       encryptedCheckpoints: true,
       singletonPage: true,
+      electronExternalDrop: true,
       navigationRetainsConnections: true,
       navigationRetainsTransfer: true,
       reconnect: { passed: true, restoredPath: true, queueRecoveryRequiresConfirmation: true, screenshots: ['stage4-sftp-disconnected.png', 'stage4-sftp-reconnected.png'] },

@@ -13,9 +13,10 @@ import { PaneActions } from './PaneActions';
 import { SftpContextMenu,type MenuItem } from './SftpContextMenu';
 import { Button } from '@/components/ui/button';
 import { useSftpStore,useSftpStoreApi } from './storeContext';
-import { parentPath,flattenEntries,dropAction,validateDrop,matchesDropTarget,normalizeDraggedEntries,type SftpDragSession,type SftpDropTarget,type PaneSide,} from '@/store/sftp';
+import { LOCAL_SERVER,parentPath,flattenEntries,dropAction,validateDrop,matchesDropTarget,normalizeDraggedEntries,type SftpDragSession,type SftpDropTarget,type PaneSide,} from '@/store/sftp';
 import { usePointerDrag } from '@/hooks/usePointerDrag';
-import { dropPayloadAttr,hitTestDropTarget } from '@/lib/dragRegistry';
+import { dropPayloadAttr,hitTestDropTarget,parseDropPayloadAttr } from '@/lib/dragRegistry';
+import { externalFileDropHandlers } from '@/lib/externalFileDrop';
 import { sftpDragOut,startNativeFileDrag } from '@/lib/desktop';
 import { getPlatformCapabilities,isDesktopRuntime } from '@/lib/platform';
 import type { SftpEntry } from '@/types/sftp';
@@ -185,7 +186,21 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
             entries: normalizeDraggedEntries(entries),
         };
     };
-    // ─── 浏览器模式：HTML5 外部文件拖入（桌面端由 useExternalDrop 处理原生路径） ────
+    const desktopDrop = externalFileDropHandlers(
+        (element) => {
+            const payload = parseDropPayloadAttr(element.closest('[data-drag-payload]')?.getAttribute('data-drag-payload') ?? null);
+            if (payload?.kind !== 'sftp' || payload.target.pane !== pane) return null;
+            const target = payload.target;
+            const state = api.getState();
+            const tab = (pane === 'left' ? state.leftTabs : state.rightTabs).find((item) => item.id === target.tabId);
+            return tab?.sessionId === target.sessionId && tab.server.id !== LOCAL_SERVER.id
+                && !tab.connectionLost && !tab.loading && !tab.error ? target : null;
+        },
+        store.setExternalHover,
+        (paths, target) => api.getState().importExternalPaths(paths, target, target),
+    );
+
+    // 浏览器预览通过 File 传输，Electron 通过预加载接口读取本机路径。
     const carriesNativeFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
     const externalOver = (e: React.DragEvent) => {
         if (isDesktopRuntime() || !carriesNativeFiles(e))
@@ -234,7 +249,6 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
             return;
         setExternalDrop(null);
     };
-    // 拖放高亮：内部拖拽用 store.dropTarget；外部拖入桌面端用 store.externalHover、浏览器用局部 externalDrop
     const externalVisual = store.externalHover ?? externalDrop;
     const visualDropTarget = store.dragSession ? store.dropTarget : externalVisual?.target ?? null;
     // --- Context menu builders ---
@@ -291,6 +305,7 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
     const currentTarget = makeTarget(path, 'current');
     const listContainerProps = {
         'data-drag-payload': currentTarget ? dropPayloadAttr({ kind: 'sftp', target: currentTarget }) : undefined,
+        'data-upload-target': matchesDropTarget(externalVisual?.target ?? null, pane, activeTab.id, 'current') || undefined,
         onDragOver: externalOver,
         onDragLeave: leaveList,
         onDrop: externalDropHandler,
@@ -350,7 +365,7 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
                 ? visualDropTarget?.destDir
                 : null} draggingPaths={store.dragSession?.sourceTabId === activeTab.id ? new Set(store.dragSession.entries.map((item) => item.path)) : undefined} makeDropTarget={(entry) => makeTarget(entry.path, 'tree')}/>) : (<div className="sftp-list-empty"><Inbox size={20}/><span>空文件夹</span></div>)}
     </div>);
-    return (<div className="sftp-pane">
+    return (<div className="sftp-pane" {...desktopDrop}>
       {false}
       <PaneTabs pane={pane} onPickServer={onPickServer}/>
 
@@ -407,7 +422,7 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
 
       {!store.dragSession && externalVisual?.target.pane === pane && (<div className="sftp-drop-status" role="status" aria-live="polite">
           <span className="sftp-drop-status-action"><Copy size={14}/>复制</span>
-          <span>{externalVisual.count} 项 · {externalVisual.target.kind === 'current' ? '放入当前文件夹' : '放入文件夹'}</span>
+            <span>{externalVisual.count > 0 ? `${externalVisual.count} 项 · ` : ''}{externalVisual.target.kind === 'current' ? '放入当前文件夹' : '放入文件夹'}</span>
           <strong title={`${externalVisual.target.serverName}:${externalVisual.target.destDir}`}>
             {externalVisual.target.serverName}:{externalVisual.target.destDir}
           </strong>
