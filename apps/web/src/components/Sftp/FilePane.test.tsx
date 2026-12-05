@@ -6,6 +6,7 @@ import type { SftpEntry } from '@/types/sftp'
 import { createSftpStore, type SftpStoreApi } from '@/store/sftp'
 import { setWorkspaceGeneration } from '@/lib/workspaceScope'
 import * as platform from '@/lib/platform'
+import * as clipboard from '@/lib/clipboard'
 import { SftpStoreContext } from './storeContext'
 import { FilePane } from './FilePane'
 
@@ -37,6 +38,54 @@ afterEach(async () => {
   host.remove()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it('Windows 本机盘符能双击进入和返回，路径栏和复制使用原生格式', async () => {
+  vi.spyOn(platform, 'getPlatformCapabilities').mockReturnValue({
+    ...platform.getPlatformCapabilities(), platform: 'windows', runtime: 'desktop',
+  })
+  const copy = vi.spyOn(clipboard, 'writeClipboardText').mockResolvedValue(undefined)
+  const tab = store.getState().leftTabs[0]
+  const drive: SftpEntry = { name: 'C:', path: '/C:/', is_dir: true, size: 0, mod_time: '' }
+  const directory: SftpEntry = { name: 'Users', path: '/C:/Users', is_dir: true, size: 0, mod_time: '' }
+  api.list.mockImplementation(async (_session: string, path: string) => ({
+    path, entries: path === '/' ? [drive] : path === '/C:/' ? [directory] : [],
+  }))
+  await act(async () => store.setState({ leftTabs: [{ ...tab, sessionId: 'local', entries: [drive] }] }))
+  expect(host.querySelector('.sftp-crumb')?.textContent).toBe('此电脑')
+  const row = (name: string) => host.querySelector<HTMLElement>('.sftp-cell-name[title="' + name + '"]')!.closest('[role="row"]')!
+  const open = new MouseEvent('dblclick', { bubbles: true })
+  await act(async () => row('C:').dispatchEvent(open))
+  expect(api.list).toHaveBeenLastCalledWith('local', '/C:/', false)
+  expect(host.querySelector('.sftp-crumb')?.textContent).toContain('C:\\')
+  await act(async () => row('Users').dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="复制路径"]')!.click())
+  expect(copy).toHaveBeenCalledWith('C:\\Users')
+  await act(async () => row('..').dispatchEvent(open))
+  expect(api.list).toHaveBeenLastCalledWith('local', '/', false)
+
+  await act(async () => host.querySelector('.sftp-crumb')!.dispatchEvent(open))
+  const input = host.querySelector<HTMLInputElement>('[aria-label="目录路径"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'D:\\文档\\示例')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  expect(api.list).toHaveBeenLastCalledWith('local', '/D:/文档/示例', false)
+  expect([...host.querySelectorAll('button')].some((button) => button.title === 'D:\\文档\\示例')).toBe(true)
+})
+
+it('Windows 客户端的远端 SFTP 标签仍保留服务器路径', async () => {
+  vi.spyOn(platform, 'getPlatformCapabilities').mockReturnValue({
+    ...platform.getPlatformCapabilities(), platform: 'windows', runtime: 'desktop',
+  })
+  const tab = store.getState().leftTabs[0]
+  await act(async () => store.setState({ leftTabs: [{
+    ...tab, server: { ...tab.server, id: 'remote' }, sessionId: 'remote', path: '/srv/data',
+  }] }))
+  await act(async () => host.querySelector('.sftp-crumb')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+  const input = host.querySelector<HTMLInputElement>('[aria-label="目录路径"]')!
+  expect(input.value).toBe('/srv/data')
 })
 
 it('Electron 外部拖入在悬停时允许复制，松手才读取本机路径并上传到命中的目录', async () => {

@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, readFile, rm, mkdir, symlink, utimes, stat } from '
 import { tmpdir } from 'node:os'
 import { join, parse, sep } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { FileEndpoint, displayPath } from './endpoint.ts'
+import { FileEndpoint, displayPath, nativePath } from './endpoint.ts'
 import { readText, writeText } from './editor.ts'
 import { archive, collect } from './archive.ts'
 
@@ -94,6 +94,13 @@ test('Windows 本机盘符可以打开并列出实际目录', { skip: process.pl
     await endpoint.close()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('Windows 本机 UNC 路径在文件会话边界双向转换', { skip: process.platform !== 'win32' }, () => {
+  const windowsPath = '\\\\server\\share\\资料'
+  const path = displayPath(windowsPath)
+  assert.equal(path, '/UNC/server/share/资料')
+  assert.equal(nativePath(path), windowsPath)
 })
 
 test('文本保存保留权限、换行和内容哈希，已有文件另存不覆盖', async () => {

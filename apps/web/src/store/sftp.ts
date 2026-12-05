@@ -35,9 +35,9 @@ export const LOCAL_SERVER: SftpServer = {
 
 /** Parent directory of an absolute path. `/a/b` → `/a`, `/a` → `/`, `/` → `/`. */
 export function parentPath(path: string): string {
-  if (path === '/' || path === '') return '/'
-  const idx = path.lastIndexOf('/')
-  return idx <= 0 ? '/' : path.slice(0, idx)
+  const directory = path.replace(/\/+$/, '')
+  const idx = directory.lastIndexOf('/')
+  return idx <= 0 ? '/' : directory.slice(0, idx)
 }
 
 export interface TreeNode {

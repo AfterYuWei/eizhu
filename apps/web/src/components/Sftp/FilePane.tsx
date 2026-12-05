@@ -19,6 +19,7 @@ import { dropPayloadAttr,hitTestDropTarget,parseDropPayloadAttr } from '@/lib/dr
 import { externalFileDropHandlers } from '@/lib/externalFileDrop';
 import { sftpDragOut,startNativeFileDrag } from '@/lib/desktop';
 import { getPlatformCapabilities,isDesktopRuntime } from '@/lib/platform';
+import { parseWindowsFilePath, windowsFilePath } from '@/lib/localFilePath';
 import type { SftpEntry } from '@/types/sftp';
 interface FilePaneProps {
     pane: PaneSide;
@@ -131,6 +132,8 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
       </div>);
     }
     const server = activeTab.server;
+    const windowsLocal = server.id === 'local' && getPlatformCapabilities().platform === 'windows';
+    const formatPath = (value: string) => windowsLocal ? windowsFilePath(value) : value;
     const path = activeTab.path;
     const view = activeTab.view;
     const selected = activeTab.selected;
@@ -153,8 +156,9 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
             return a.is_dir ? -1 : 1;
         return a.name.localeCompare(b.name, 'zh');
     });
+    const parent = parentPath(path);
     const upEntry: SftpEntry | null = path !== '/' && path !== ''
-        ? { name: '..', path: parentPath(path), is_dir: true, size: 0, mod_time: '' }
+        ? { name: '..', path: windowsLocal ? parseWindowsFilePath(parent) ?? '/' : parent, is_dir: true, size: 0, mod_time: '' }
         : null;
     const openEntry = (entry: SftpEntry) => {
         if (entry.is_dir) {
@@ -288,7 +292,7 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
         { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13}/>, onClick: () => store.openNewFolderDialog(pane) },
         { id: 'd2', label: '', divider: true },
         { id: 'rename', label: '重命名', icon: <Pencil size={13}/>, onClick: () => store.openRenameDialog(pane, entry) },
-        { id: 'copy', label: '复制路径', icon: <Copy size={13}/>, onClick: () => void writeClipboardText(entry.path) },
+        { id: 'copy', label: '复制路径', icon: <Copy size={13}/>, onClick: () => void writeClipboardText(formatPath(entry.path)) },
         { id: 'd3', label: '', divider: true },
         { id: 'del', label: '删除', icon: <Trash2 size={13}/>, danger: true, onClick: () => store.openDeleteConfirm(pane, selected.has(entry.path) ? undefined : [entry]) },
     ];
@@ -370,7 +374,7 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
       <PaneTabs pane={pane} onPickServer={onPickServer}/>
 
       <div className="sftp-crumb-row">
-        <Breadcrumb path={path} onNavigate={navigate} dropTargetPath={matchesDropTarget(visualDropTarget, pane, activeTab.id, 'breadcrumb')
+        <Breadcrumb path={path} windowsLocal={windowsLocal} onNavigate={navigate} dropTargetPath={matchesDropTarget(visualDropTarget, pane, activeTab.id, 'breadcrumb')
             ? visualDropTarget?.destDir
             : null} makeDropTarget={(segmentPath) => makeTarget(segmentPath, 'breadcrumb')}/>
         <PaneActions view={view} showHidden={activeTab.showHidden} hasSelection={selected.size > 0} selectedCount={selected.size} onToggleView={() => store.toggleView(pane)} onToggleShowHidden={() => store.toggleShowHidden(pane)} onRefresh={handleRefresh} onNewFile={() => store.openNewFileDialog(pane)} onNewFolder={() => store.openNewFolderDialog(pane)} onRename={() => {
@@ -381,7 +385,7 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
         }} onDelete={() => store.openDeleteConfirm(pane)} onCopyPath={() => {
             const selectedPath = Array.from(selected)[0];
             if (selectedPath)
-                void writeClipboardText(selectedPath);
+                void writeClipboardText(formatPath(selectedPath));
         }}/>
       </div>
 

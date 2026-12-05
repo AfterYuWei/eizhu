@@ -39,7 +39,10 @@ export function nativePath(path: string): string {
   return path
 }
 export function displayPath(path: string): string {
-  return process.platform === 'win32' ? '/' + resolve(path).replace(/\\/g, '/') : resolve(path)
+  const absolute = resolve(path)
+  if (process.platform !== 'win32') return absolute
+  const slash = absolute.replaceAll('\\', '/')
+  return slash.startsWith('//') ? '/UNC/' + slash.slice(2) : '/' + slash
 }
 export function cleanPath(path: string): string {
   if (path.includes('\0') || !path.startsWith('/')) fail('BAD_PATH', '请选择绝对路径')
