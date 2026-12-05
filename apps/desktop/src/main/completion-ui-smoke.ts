@@ -9,6 +9,7 @@ import type { RuntimeHost } from './runtime-host.ts'
 export async function verifyCompletionUi(
   window: BrowserWindow,
   runtime: RuntimeHost,
+  profileId: string,
   sessionId: string,
   root: string,
   receivedInputs: string[],
@@ -33,25 +34,22 @@ export async function verifyCompletionUi(
     const loaded = once(window.webContents, 'did-finish-load')
     window.webContents.reload()
     await loaded
-    await wait(
-      () =>
-        js<boolean>(
-          `return [...document.querySelectorAll('.srv')].some(row=>row.title.startsWith('阶段 3 合成服务 ·'))`,
-        ),
-      'fixture profile loaded',
-    )
     await js('window.__stage3=d', snapshot)
     // Reload replaces the original subscriber; retain its synthetic evidence and restore live delivery.
     await js(
       `return window.eizhu.session.subscribe({id:d},async message=>{const s=window.__stage3;s.messages.push(message);if(message.type==='output')s.output+=message.data;if(message.type==='connection_state')s.states.push(message.payload)})`,
       sessionId,
     )
-    await js(
-      `const row=[...document.querySelectorAll('.srv')].find(row=>row.title.startsWith('阶段 3 合成服务 ·'));row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`,
+    await wait(
+      () => js<boolean>(
+        `const row=document.querySelector('[data-profile-id="'+CSS.escape(d)+'"]');if(!row)return false;row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));return true`,
+        profileId,
+      ),
+      'fixture profile loaded and opened',
     )
     await wait(async () => {
-      const sessions = await runtime.call<Array<{ id: string; status: string }>>('session.list')
-      const session = sessions.find((s) => !previousIds.has(s.id) && s.status === 'connected')
+      const sessions = await runtime.call<Array<{ id: string; profile_id: string; status: string }>>('session.list')
+      const session = sessions.find((s) => s.profile_id === profileId && !previousIds.has(s.id) && s.status === 'connected')
       uiSession = session?.id
       return Boolean(session)
     }, 'UI SSH session connected')

@@ -484,7 +484,7 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
       )
     }
     step('all-completion-generators-passed')
-    const completionUi = await verifyCompletionUi(window, runtime, id, root, inputs, () => { dropNextFileChannel = true })
+    const completionUi = await verifyCompletionUi(window, runtime, direct, id, root, inputs, () => { dropNextFileChannel = true })
     step('all-completion-ui-passed')
     const historyCount = (await call<unknown[]>('history.list', { profileId: direct })).length
     await call('history.record', { profileId: direct, command: 'echo 合成历史', cwd: '/tmp' })

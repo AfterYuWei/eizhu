@@ -220,7 +220,7 @@ export function Sidebar({ onAddServer }: {
             : `${profile.username}@${profile.host}`;
         return (<Tooltip key={profile.id}>
     <TooltipTrigger asChild>
-    <div key={profile.id} className={`srv ${status === 'disconnected' ? 'offline' : ''} ${isSelected || isActive ? 'active' : ''}`} role="button" tabIndex={0} onPointerDown={(e) => { if (!(e.target as HTMLElement).closest('button'))
+    <div key={profile.id} data-profile-id={profile.id} className={`srv ${status === 'disconnected' ? 'offline' : ''} ${isSelected || isActive ? 'active' : ''}`} role="button" tabIndex={0} onPointerDown={(e) => { if (!(e.target as HTMLElement).closest('button'))
             serverDrag.start(e, { profileId: profile.id, name: profile.name }); }} onClick={(e) => {
                 e.stopPropagation();
                 setSelectedProfileId(profile.id);
