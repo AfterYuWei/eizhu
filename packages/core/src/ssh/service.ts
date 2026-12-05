@@ -144,6 +144,12 @@ export class SshService {
   }
   releaseFiles(owner:string):void{this.cancelPrompts(owner);this.fileOwners.delete(owner)}
   fileClient(id:string){const s=this.connected(id);return {client:s.connection.client!,profileId:s.meta.profile_id}}
+  detailFileConnection(id: string) {
+    const terminalId = this.details.get(id)
+    if (!terminalId) return undefined
+    const terminal = this.connected(terminalId)
+    return { connection: terminal.connection, client: terminal.connection.client!, profileId: terminal.meta.profile_id }
+  }
   async decideFiles(requestId:string,fingerprint:string,decision:string){return this.decide(requestId,fingerprint,decision)}
   constructor(database: WorkerClient, compute: WorkerClient, context: RuntimeContext, emit: Emit) {
     this.compute = compute

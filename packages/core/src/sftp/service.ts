@@ -10,6 +10,7 @@ import type { TransferTask, SftpTreeNode, SftpConflictInfo } from '@eizhu/contra
 import type { WorkerClient } from '../workers/client.ts'
 import { SshService } from '../ssh/service.ts'
 import { SshConnection } from '../ssh/connection.ts'
+import { withSftp } from '../ssh/completion.ts'
 import { FileEndpoint, cleanPath, displayPath, entry } from './endpoint.ts'
 import type { FileHandle } from './endpoint.ts'
 import { fileHash, readText, writeText, hash } from './editor.ts'
@@ -989,23 +990,43 @@ export class SftpService {
         return this.mutate(this.getSession((d as { sessionId: string }).sessionId).meta.profile_id, () =>
           this.move(sftp[operation].input.parse(d)),
         )
+      case 'sftp.mkdir': {
+        const { sessionId } = d as { sessionId: string }
+        const detail = this.ssh.detailFileConnection(sessionId)
+        if (detail) {
+          return this.mutate(detail.profileId, () => {
+            const checkConnection = () => {
+              if (this.closed || this.ssh.detailFileConnection(sessionId)?.connection !== detail.connection || detail.connection.controller.signal.aborted)
+                fail('SFTP_NOT_CONNECTED', '文件连接已断开，请稍后重试')
+            }
+            checkConnection()
+            return withSftp(detail.client, detail.connection.controller.signal, async (channel) => {
+              checkConnection()
+              return this.files(operation, d, new FileEndpoint(channel))
+            })
+          })
+        }
+        const session = this.getSession(sessionId)
+        if (session.borrowed) fail('NOT_FOUND', '文件会话已关闭，请重新连接')
+        return this.mutate(session.meta.profile_id, () => this.files(operation, d))
+      }
       case 'sftp.exportDownload':
       case 'sftp.startDrag':
         return fail('FORBIDDEN', '系统文件操作需要主进程授权')
       default:
-        return ['sftp.writeFile', 'sftp.mkdir', 'sftp.rename', 'sftp.delete'].includes(operation)
+        return ['sftp.writeFile', 'sftp.rename', 'sftp.delete'].includes(operation)
           ? this.mutate(this.getSession((d as { sessionId: string }).sessionId).meta.profile_id, () =>
               this.files(operation, d),
             )
           : this.files(operation, d)
     }
   }
-  private async files(operation: keyof typeof sftp, raw: unknown) {
+  private async files(operation: keyof typeof sftp, raw: unknown, detailEndpoint?: FileEndpoint) {
     if (this.queries >= 16) fail('QUEUE_FULL', '文件操作过多，请稍后重试')
     this.queries++
     try {
       const d = raw as { sessionId: string; path: string },
-        endpoint = this.endpoint(d.sessionId),
+        endpoint = detailEndpoint ?? this.endpoint(d.sessionId),
         path = d.path ? cleanPath(d.path) : ''
       switch (operation) {
         case 'sftp.list':

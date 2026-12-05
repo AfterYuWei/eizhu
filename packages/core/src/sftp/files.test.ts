@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, readFile, rm, mkdir, symlink, utimes, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse, sep } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { FileEndpoint, displayPath } from './endpoint.ts'
 import { readText, writeText } from './editor.ts'
@@ -48,6 +48,54 @@ test('本机文件领域不能读取、列出或重命名应用私有目录及�
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('本机目录可跳过受保护、占用或已移除的子项，目录扫描仍报告不可读文件', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'eizhu-list-'))
+  const privateRoot = join(root, 'private')
+  await mkdir(privateRoot)
+  const endpoint = new FileEndpoint(undefined, privateRoot)
+  try {
+    await writeFile(join(root, 'visible.txt'), 'visible')
+    const failures = new Map([
+      ['System Volume Information', 'EACCES'],
+      ['Documents and Settings', 'EPERM'],
+      ['pagefile.sys', 'EBUSY'],
+      ['removed.txt', 'ENOENT'],
+    ])
+    for (const name of failures.keys()) await writeFile(join(root, name), '')
+    const stat = endpoint.stat.bind(endpoint)
+    t.mock.method(endpoint, 'stat', async (path: string) => {
+      const error = failures.get(path.slice(path.lastIndexOf('/') + 1))
+      if (error) throw Object.assign(new Error('test fixture'), { code: error })
+      return stat(path)
+    })
+    assert.deepEqual((await endpoint.list(displayPath(root))).map((row) => row.name), ['visible.txt'])
+    await assert.rejects(endpoint.listStats(displayPath(root)), (error: NodeJS.ErrnoException) =>
+      [...failures.values()].includes(error.code ?? ''),
+    )
+    await assert.rejects(endpoint.list(displayPath(join(root, 'missing'))), code('NOT_FOUND'))
+    await assert.rejects(endpoint.list(displayPath(join(root, 'visible.txt'))), code('NOT_A_DIRECTORY'))
+  } finally {
+    await endpoint.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('Windows 本机盘符可以打开并列出实际目录', { skip: process.platform !== 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'eizhu-drive-'))
+  const endpoint = new FileEndpoint(undefined, root)
+  try {
+    const volume = parse(root).root
+    const drive = (await endpoint.list('/')).find((row) => row.path.toLowerCase() === displayPath(volume).toLowerCase())
+    assert.ok(drive?.is_dir)
+    const entries = await endpoint.list(drive.path)
+    assert.ok(entries.some((row) => row.name.toLowerCase() === root.slice(volume.length).split(sep)[0].toLowerCase()))
+  } finally {
+    await endpoint.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('文本保存保留权限、换行和内容哈希，已有文件另存不覆盖', async () => {
   const root = await mkdtemp(join(tmpdir(), 'eizhu-file-')),
     e = new FileEndpoint(),

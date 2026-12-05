@@ -26,6 +26,9 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
     sizes: number[] = []
   let loadInProgress = false
   let dropNextFileChannel = false
+  const sidebarDirectory = '/stage3-sidebar'
+  const sidebarFolders = new Set<string>()
+  const folderAttrs = { mode: 0o040700, size: 0, mtime: 1700000000, atime: 1700000000, uid: 0, gid: 0 }
   const fixtureInfo =
     '===HOSTNAME===\nstage3-synthetic\n===OS===\nDebian GNU/Linux\n===OS_ID===\ndebian\n===KERNEL===\n6.1\n===ARCH===\nx86_64\n===CPUS===\n2\n===CPUMHZ===\n2400\n'
   const fixtureMetrics =
@@ -141,6 +144,7 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
         session.on('sftp', (accept) => {
           const sftp = accept()
           let listed = false
+          let listingPath = ''
           sftp.on('REALPATH', (id: number) =>
             sftp.name(id, [
               {
@@ -153,8 +157,21 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
           sftp.on('OPENDIR', (id: number, path: string) => {
             if (dropNextFileChannel) { dropNextFileChannel = false; sftp.end(); return }
             directories.push(path)
+            listingPath = path
             listed = false
             sftp.handle(id, Buffer.from('directory'))
+          })
+          sftp.on('MKDIR', (id: number, path: string) => {
+            if (!path.startsWith(sidebarDirectory + '/') || sidebarFolders.has(path)) {
+              sftp.status(id, 4)
+              return
+            }
+            sidebarFolders.add(path)
+            sftp.status(id, 0)
+          })
+          sftp.on('LSTAT', (id: number, path: string) => {
+            if (path === sidebarDirectory || sidebarFolders.has(path)) sftp.attrs(id, folderAttrs)
+            else sftp.status(id, 2)
           })
           sftp.on('READDIR', (id: number) => {
             if (listed) {
@@ -162,6 +179,12 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
               return
             }
             listed = true
+            if (listingPath === sidebarDirectory) {
+              sftp.name(id, [...sidebarFolders].map((path) => ({
+                filename: path.slice(sidebarDirectory.length + 1), longname: '', attrs: folderAttrs,
+              })))
+              return
+            }
             sftp.name(id, [
               {
                 filename: "中文 ' space.txt",
@@ -398,6 +421,25 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
       showHidden: false,
     })
     assert.equal(files.entries[0].name, "中文 ' space.txt")
+    const folder = '新建 文件夹'
+    const folderPath = `${sidebarDirectory}/${folder}`
+    const createdFolder = await js<{ path: string; is_dir: boolean }>('return window.eizhu.sftp.mkdir(d)', {
+      sessionId: detail.session_id,
+      path: folderPath,
+    })
+    assert.equal(createdFolder.path, folderPath)
+    assert.equal(createdFolder.is_dir, true)
+    const refreshed = await call<{ entries: Array<{ name: string }> }>('serverDetail.listFiles', {
+      sessionId: detail.session_id, path: sidebarDirectory, showHidden: false,
+    })
+    assert.deepEqual(refreshed.entries.map((entry) => entry.name), [folder])
+    const expired = await call<{ session_id: string }>('serverDetail.create', { profileId: direct })
+    await call('serverDetail.close', { sessionId: expired.session_id })
+    const forbiddenPath = `${sidebarDirectory}/invalid`
+    for (const sessionId of [id, expired.session_id])
+      await assert.rejects(call('sftp.mkdir', { sessionId, path: forbiddenPath }))
+    assert.equal(sidebarFolders.has(forbiddenPath), false)
+    step('sidebar-mkdir-passed')
     await call('session.complete', {
       id,
       requestId: 'paths',

@@ -84,7 +84,7 @@ export function ServerDetail({
   const [ctx, setCtx] = useState<{ x: number; y: number; entry: FileTreeNode | null } | null>(null)
   // Dialog states
   const [newFileDialog, setNewFileDialog] = useState(false)
-  const [newFolderDialog, setNewFolderDialog] = useState(false)
+  const [newFolderPath, setNewFolderPath] = useState<string | null>(null)
   const [renameDialog, setRenameDialog] = useState<{ path: string; currentName: string } | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<{ entries: FileTreeNode[] } | null>(null)
 
@@ -178,7 +178,7 @@ export function ServerDetail({
     }] : []),
     { id: 'd1', label: '', divider: true },
     { id: 'newFile', label: '新建文件', icon: <FilePlus size={13} />, onClick: () => setNewFileDialog(true) },
-    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderDialog(true) },
+    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderPath(getCurrentPath()) },
     { id: 'd2', label: '', divider: true },
     { id: 'rename', label: '重命名', icon: <Pencil size={13} />, onClick: () => setRenameDialog({ path: node.path, currentName: node.name }) },
     { id: 'copy', label: '复制路径', icon: <Copy size={13} />, onClick: () => void writeClipboardText(node.path) },
@@ -189,7 +189,7 @@ export function ServerDetail({
   // Context menu items for blank area
   const blankMenuItems = (): MenuItem[] => [
     { id: 'newFile', label: '新建文件', icon: <FilePlus size={13} />, onClick: () => setNewFileDialog(true) },
-    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderDialog(true) },
+    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderPath(getCurrentPath()) },
     { id: 'd1', label: '', divider: true },
     { id: 'refresh', label: '刷新', icon: <RefreshCw size={13} />, onClick: () => refresh(profileId) },
   ]
@@ -202,8 +202,8 @@ export function ServerDetail({
   }
 
   const handleCreateFolder = async (name: string) => {
-    const currentPath = getCurrentPath()
-    const folderPath = currentPath === '/' ? `/${name}` : `${currentPath}/${name}`
+    if (newFolderPath === null) return
+    const folderPath = newFolderPath === '/' ? `/${name}` : `${newFolderPath}/${name}`
     await mkdir(profileId, folderPath)
   }
 
@@ -460,8 +460,8 @@ export function ServerDetail({
       />
 
       <InputDialog
-        open={newFolderDialog}
-        onOpenChange={setNewFolderDialog}
+        open={newFolderPath !== null}
+        onOpenChange={(open) => !open && setNewFolderPath(null)}
         title="新建文件夹"
         label="文件夹名称"
         placeholder="请输入文件夹名称"

@@ -30,6 +30,7 @@ async function settle<T>(requests: Promise<T>[]): Promise<T[]> {
   })
 }
 export const missing = (e: unknown) => ['ENOENT', 2].includes((e as { code?: string | number })?.code ?? '')
+const unavailableLocalEntries = new Set(['EACCES', 'EPERM', 'EBUSY', 'ENOENT'])
 export function nativePath(path: string): string {
   if (process.platform !== 'win32') return path
   if (path.startsWith('/UNC/')) return '\\\\' + path.slice(5).replace(/\//g, '\\')
@@ -182,21 +183,37 @@ export class FileEndpoint {
     }
   }
   async list(path: string): Promise<SftpEntry[]> {
-    return (await this.listStats(path)).map((row) => entry(row.path, row.stat))
+    try {
+      return (await this.listStats(path, { skipUnavailable: true })).map((row) => entry(row.path, row.stat))
+    } catch (error) {
+      if (this.local) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        if (code === 'EACCES' || code === 'EPERM') fail('PERMISSION_DENIED', '没有权限读取此本机目录')
+        if (code === 'ENOENT') fail('NOT_FOUND', '本机目录不存在或磁盘已移除')
+        if (code === 'ENOTDIR') fail('NOT_A_DIRECTORY', '此本机路径不是目录')
+        if (code === 'EBUSY') fail('FILE_BUSY', '本机目录被占用，请稍后重试')
+      }
+      throw error
+    }
   }
   /** Keep READDIR attributes so recursive planning does not LSTAT every child again. */
-  async listStats(path: string): Promise<Array<{ path: string; stat: FileStat }>> {
+  async listStats(path: string, { skipUnavailable = false } = {}): Promise<Array<{ path: string; stat: FileStat }>> {
     path = cleanPath(path)
-    await this.localPolicy(path)
     if (this.local && process.platform === 'win32' && path === '/') {
       const roots = []
       for (const drive of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
         const p = `/${drive}:/`
-        const s = await this.optional(p)
-        if (s) roots.push({ path: p, stat: s })
+        try {
+          const s = await this.stat(p)
+          if (s.dir) roots.push({ path: p, stat: s })
+        } catch (error) {
+          if (!missing(error) && !(skipUnavailable && unavailableLocalEntries.has((error as NodeJS.ErrnoException)?.code ?? '')))
+            throw error
+        }
       }
       return roots
     }
+    await this.localPolicy(path)
     if (this.channel) {
       const handle = await this.call<Buffer>((cb) => this.channel!.opendir(path, cb)),
         rows: FileEntry[] = []
@@ -227,14 +244,17 @@ export class FileEndpoint {
     }
     const dir = await fs.opendir(nativePath(path)),
       rows: Array<{ path: string; stat: FileStat }> = []
+    let count = 0
     try {
       for await (const row of dir) {
-        if (rows.length >= 10000) fail('DIRECTORY_LIMIT', '目录条目超过 10000 项，请缩小范围')
+        if (++count > 10000) fail('DIRECTORY_LIMIT', '目录条目超过 10000 项，请缩小范围')
         const p = posix.join(path, row.name)
         try {
           rows.push({ path: p, stat: await this.stat(p) })
-        } catch (e) {
-          if ((e as { error?: { code?: string } }).error?.code !== 'FORBIDDEN') throw e
+        } catch (error) {
+          if (error instanceof DesktopError && error.error.code === 'FORBIDDEN') continue
+          if (skipUnavailable && unavailableLocalEntries.has((error as NodeJS.ErrnoException)?.code ?? '')) continue
+          throw error
         }
       }
     } finally {

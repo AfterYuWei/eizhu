@@ -6,9 +6,10 @@ import { useServerDetailStore } from '@/store/serverDetail'
 import { useSidebarDetailStore } from '@/store/sidebarDetail'
 import { useSessionStore } from '@/store/session'
 import { setWorkspaceGeneration } from '@/lib/workspaceScope'
+import { DesktopError } from '@eizhu/contracts'
 import { ServerDetail } from './index'
 
-const { api } = vi.hoisted(() => ({ api: { createSession: vi.fn(), closeSession: vi.fn(), listFiles: vi.fn(), getInfo: vi.fn() } }))
+const { api } = vi.hoisted(() => ({ api: { createSession: vi.fn(), closeSession: vi.fn(), listFiles: vi.fn(), getInfo: vi.fn(), mkdir: vi.fn() } }))
 vi.mock('@/api/serverDetail', () => ({ serverDetailApi: api }))
 vi.mock('@/components/Editor/EditorDialog', () => ({ EditorDialog: () => null }))
 
@@ -63,6 +64,40 @@ it('右侧文件连接失效后自动重连，失败后延迟重试并恢复原�
   expect(api.createSession).toHaveBeenCalledTimes(3)
   expect(api.listFiles).toHaveBeenLastCalledWith('new-detail', '/work', false)
   expect(useServerDetailStore.getState().getStatus('server')).toMatchObject({ status: 'connected', refCount: 1 })
+})
+
+it('新建文件夹遇到断线时保留输入和目标目录，恢复连接后由用户重新提交', async () => {
+  vi.useFakeTimers()
+  api.createSession.mockResolvedValueOnce({ session_id: 'detail', home_dir: '/work' })
+  api.createSession.mockResolvedValueOnce({ session_id: 'recovered', home_dir: '/work' })
+  api.listFiles.mockResolvedValue({ entries: [{ name: 'project', path: '/work/project', is_dir: true, size: 0, mod_time: '' }] })
+  api.mkdir.mockRejectedValueOnce(new DesktopError({ code: 'NOT_FOUND', message: '文件会话已关闭' }))
+  api.mkdir.mockResolvedValueOnce(undefined)
+  await act(async () => {
+    useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected' }] })
+    await useServerDetailStore.getState().connect('server')
+  })
+  const selected = Array.from(host.querySelectorAll<HTMLElement>('.sdetail-file-row')).find((row) => row.textContent === 'project')!
+  await act(async () => selected.click())
+  await act(async () => selected.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+  const menuItem = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent === '新建文件夹')!
+  await act(async () => menuItem.click())
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Docker')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const submit = () => document.querySelector<HTMLFormElement>('[role="dialog"] form')!.requestSubmit()
+  await act(async () => submit())
+  expect(api.mkdir).toHaveBeenCalledExactlyOnceWith('detail', '/work/project/Docker')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('文件连接已断开')
+  await act(async () => vi.advanceTimersByTime(1000))
+  expect(api.mkdir).toHaveBeenCalledTimes(1)
+  expect(input.value).toBe('Docker')
+  await act(async () => submit())
+  expect(api.mkdir).toHaveBeenLastCalledWith('recovered', '/work/project/Docker')
+  expect(api.listFiles).toHaveBeenLastCalledWith('recovered', '/work/project', false)
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
 it('SSH 同 ID 重连的状态被批量渲染时仍自动恢复侧栏文件服务', async () => {
