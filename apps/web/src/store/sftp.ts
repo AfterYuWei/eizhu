@@ -293,6 +293,7 @@ export interface SftpStore {
     target: Pick<SftpDropTarget, 'sessionId' | 'destDir'>,
     owner?: Pick<SftpDropTarget, 'pane' | 'tabId'>,
   ) => Promise<TransferTask[]>
+  downloadToLocal: (sessionId: string, paths: string[]) => Promise<boolean>
   uploadExternalFiles: (files: File[], target: SftpDropTarget) => Promise<void>
   setExternalHover: (target: SftpDropTarget | null, count: number) => void
   resolveDirectoryDrop: (mode: DirectoryTransferMode | null) => Promise<void>
@@ -414,6 +415,21 @@ export function createSftpStore(options: SftpStoreOptions = {}): SftpStoreApi {
   const generation = workspaceGeneration()
   const includeLocalTab = options.includeLocalTab ?? true
   const initialLocalTab = includeLocalTab ? makeTab(LOCAL_SERVER) : null
+  const ensureLocalSession = async () => {
+    const localTab = () => {
+      const state = api.getState()
+      for (const pane of ['left', 'right'] as const) {
+        const tab = tabsOf(state, pane).tabs.find((tab) => tab.server.id === LOCAL_SERVER.id && tab.sessionId && !tab.connectionLost)
+        if (tab?.sessionId) return { sessionId: tab.sessionId, pane, tabId: tab.id }
+      }
+    }
+    if (disposed || generation !== workspaceGeneration()) return
+    if (!localTab()) await api.getState().connectServer('left', LOCAL_SERVER)
+    if (disposed || generation !== workspaceGeneration()) return
+    const local = localTab()
+    if (!local) throw new Error('本机文件会话连接失败')
+    return local
+  }
 
   const api = createStore<SftpStore>((set, get) => ({
     dispose: () => {
@@ -715,18 +731,27 @@ export function createSftpStore(options: SftpStoreOptions = {}): SftpStoreApi {
     },
 
     importExternalPaths: async (paths, target, owner) => {
-      if (disposed || generation !== workspaceGeneration()) return []
-      const localTab = () => [...get().leftTabs, ...get().rightTabs]
-        .find((tab) => tab.server.id === LOCAL_SERVER.id && tab.sessionId && !tab.connectionLost)
-      if (!localTab()) await get().connectServer('left', LOCAL_SERVER)
-      if (disposed || generation !== workspaceGeneration()) return []
-      const local = localTab()
-      if (!local?.sessionId) throw new Error('本机文件会话连接失败，无法上传')
+      const local = await ensureLocalSession()
+      if (!local) return []
       const { tasks } = await sftpApi.transfer(local.sessionId, target.sessionId, paths, target.destDir, 'ask', 'preserve', true)
       if (disposed || generation !== workspaceGeneration()) return []
       if (!tasks?.length) throw new Error('未能创建上传任务')
       get().acceptTransferTasks(tasks, owner)
       return tasks
+    },
+
+    downloadToLocal: async (sessionId, paths) => {
+      try {
+        const local = await ensureLocalSession()
+        if (!local) return false
+        const { tasks } = await sftpApi.downloadToLocal(sessionId, local.sessionId, paths)
+        if (disposed || generation !== workspaceGeneration()) return false
+        get().acceptTransferTasks(tasks, local)
+        return tasks.length > 0
+      } catch (cause) {
+        if (!disposed && generation === workspaceGeneration()) toast.error(normalizeCommandError(cause).message)
+        return false
+      }
     },
 
     uploadExternalFiles: async (files, target) => {

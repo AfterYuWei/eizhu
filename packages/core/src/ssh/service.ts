@@ -27,6 +27,7 @@ interface TerminalSession {
   cols: number
   rows: number
   connection: SshConnection
+  fileBinding?: string
   stream: TerminalStream
   shell?: ClientChannel
   shellKind?: ReturnType<typeof loginShell>
@@ -67,6 +68,22 @@ interface Tunnel {
   timer?: NodeJS.Timeout
 }
 type Emit = (name: 'eizhu-session-message', payload: unknown) => void
+
+async function connectWithFileBinding(connection: SshConnection, plan: ConnectionHop[], hooks: HandshakeHooks) {
+  const fingerprints: string[] = []
+  const client = await connection.connect(plan, {
+    ...hooks,
+    verify: async (hop, fingerprint) => {
+      const accepted = await hooks.verify(hop, fingerprint)
+      if (accepted) fingerprints.push(fingerprint)
+      return accepted
+    },
+  })
+  const route = plan.map((hop) => [hop.profile.host, hop.profile.port, hop.profile.username, hop.proxy.type, hop.proxy.host, hop.proxy.port])
+  const binding = createHash('sha256').update(JSON.stringify({ route, fingerprints })).digest('hex')
+  return { client, binding }
+}
+
 export class SshService {
   agentReady(sessionId: string, binding: object): void {
     if (!this.agentConnected(sessionId, binding)) fail('AI_SCOPE_CHANGED', 'SSH连接已变化')
@@ -136,11 +153,8 @@ export class SshService {
   private fileOwners = new Map<string, (type:string,payload:unknown)=>void>()
   async connectFiles(owner:string,profileId:string,connection:SshConnection,notify:(type:string,payload:unknown)=>void,disconnected:()=>void){
     this.fileOwners.set(owner,notify)
-    const plan=await this.plan({id:profileId}),hooks=this.hooks(owner,connection,disconnected),verify=hooks.verify,fingerprints:string[]=[]
-    hooks.verify=async(hop,fingerprint)=>{const accepted=await verify(hop,fingerprint);if(accepted)fingerprints.push(fingerprint);return accepted}
-    const client=await connection.connect(plan,hooks)
-    const binding=createHash('sha256').update(JSON.stringify({route:plan.map(h=>[h.profile.host,h.profile.port,h.profile.username,h.proxy.type,h.proxy.host,h.proxy.port]),fingerprints})).digest('hex')
-    return {client,binding}
+    const plan = await this.plan({ id: profileId })
+    return connectWithFileBinding(connection, plan, this.hooks(owner, connection, disconnected))
   }
   releaseFiles(owner:string):void{this.cancelPrompts(owner);this.fileOwners.delete(owner)}
   fileClient(id:string){const s=this.connected(id);return {client:s.connection.client!,profileId:s.meta.profile_id}}
@@ -148,7 +162,8 @@ export class SshService {
     const terminalId = this.details.get(id)
     if (!terminalId) return undefined
     const terminal = this.connected(terminalId)
-    return { connection: terminal.connection, client: terminal.connection.client!, profileId: terminal.meta.profile_id }
+    return { connection: terminal.connection, client: terminal.connection.client!, profileId: terminal.meta.profile_id,
+      binding: terminal.fileBinding ?? fail('SSH_NOT_CONNECTED', 'SSH 文件连接信息尚未就绪') }
   }
   async decideFiles(requestId:string,fingerprint:string,decision:string){return this.decide(requestId,fingerprint,decision)}
   constructor(database: WorkerClient, compute: WorkerClient, context: RuntimeContext, emit: Emit) {
@@ -342,6 +357,7 @@ export class SshService {
   private async connectTerminal(s: TerminalSession, prepared?: ConnectionHop[]): Promise<void> {
     s.system = undefined
     s.endpoint = undefined
+    s.fileBinding = undefined
     const connection = s.connection,
       owner = s.meta.id
     const plan = prepared ?? (await this.plan({ id: s.meta.profile_id }))
@@ -360,7 +376,8 @@ export class SshService {
     }
     s.target = sessionTarget
     this.state(s, 'connecting', 'preparing', '已核对本次连接目标，正在连接')
-    const client = await connection.connect(
+    const { client, binding } = await connectWithFileBinding(
+      connection,
       plan,
       this.hooks(owner, connection, () => {
         if (
@@ -390,6 +407,7 @@ export class SshService {
       }),
     )
     if (s.closed || connection.controller.signal.aborted) return
+    s.fileBinding = binding
     this.state(s, 'connecting', 'starting_shell', '服务器已通过认证，正在请求交互式终端')
     const shell = await new Promise<ClientChannel>((resolve, reject) =>
       client.shell({ term: 'xterm-256color', cols: s.cols, rows: s.rows }, (e, c) =>

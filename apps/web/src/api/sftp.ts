@@ -164,6 +164,11 @@ export const sftpApi = {
   /** Stage remote files in Node.js without loading them into memory. */
   download: (sessionId: string, paths: string[]) => bridge().sftp.download({ sessionId, paths }),
 
+  getDownloadDirectory: () => bridge().sftp.getDownloadDirectory(),
+  setDownloadDirectory: (action: 'choose' | 'reset') => bridge().sftp.setDownloadDirectory({ action }),
+  downloadToLocal: (sessionId: string, localSessionId: string, paths: string[]) =>
+    bridge().sftp.downloadToLocal({ sessionId, localSessionId, paths }),
+
   exportDownload: (taskId: string) => bridge().sftp.exportDownload({ taskId }),
 
   /** Pull a completed staged download as a backpressured byte stream. */

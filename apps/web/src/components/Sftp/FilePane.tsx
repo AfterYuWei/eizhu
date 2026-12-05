@@ -4,7 +4,7 @@ import { LocalNetworkHelp } from '@/components/ConnectionDialog/LocalNetworkHelp
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { writeClipboardText } from '@/lib/clipboard';
-import { Server,FolderOpen,Inbox,FilePlus,FolderPlus,RefreshCw,Pencil,Trash2,Copy,FileEdit,FolderInput } from 'lucide-react';
+import { Server,FolderOpen,Inbox,FilePlus,FolderPlus,RefreshCw,Pencil,Trash2,Copy,FileEdit,FolderInput,Download } from 'lucide-react';
 import { Breadcrumb } from './Breadcrumb';
 import { FileRow } from './FileRow';
 import { FileTree } from './FileTree';
@@ -273,16 +273,18 @@ export function FilePane({ pane, onPickServer }: FilePaneProps) {
                     onClick: () => store.openEditor(pane, entry.path),
                 }]
             : []),
-        // 桌面端拖出兜底入口（拖拽手势之外的显式导出）
-        ...(getPlatformCapabilities().dragOut
+        ...(isDesktopRuntime() && server.id !== LOCAL_SERVER.id && activeTab.sessionId && !activeTab.connectionLost
             ? [
                 {
-                    id: 'dragout',
-                    label: '导出到本机…',
-                    icon: <FolderInput size={13}/>,
+                    id: 'download',
+                    label: '下载到本机',
+                    icon: <Download size={13}/>,
                     onClick: () => {
+                        if (!activeTab.sessionId) return;
                         const paths = selected.has(entry.path) ? Array.from(selected) : [entry.path];
-                        void runDragOut(activeTab.sessionId!, paths);
+                        void store.downloadToLocal(activeTab.sessionId, paths).then((queued) => {
+                            if (queued) toast.success('已加入下载队列');
+                        });
                     },
                 },
             ]

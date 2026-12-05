@@ -2,7 +2,7 @@ import { ArchiveRepository } from '../archive/repository.ts'
 import { isArchiveOperation, archive } from '@eizhu/contracts'
 import { parentPort, workerData } from 'node:worker_threads'
 import { z } from 'zod'
-import { foundation, fail, isLocalOperation, local, isSshOperation, ssh, workspaceIdentitySchema } from '@eizhu/contracts'
+import { persistedSettingSchema, fail, isLocalOperation, local, isSshOperation, ssh, workspaceIdentitySchema } from '@eizhu/contracts'
 import type { Payload } from '../local/model.ts'
 import { FoundationStore } from './store.ts'
 import { answerWorker } from '../workers/client.ts'
@@ -23,7 +23,7 @@ parentPort!.on('message', async (message) => {
       case 'settings.read':
         return store.settings()
       case 'settings.write': {
-        const data = foundation['settings.write'].input.parse(input)
+        const data = persistedSettingSchema.parse(input)
         return store.writeSetting(data.key, data.value)
       }
       case 'health':

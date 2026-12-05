@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import {
 File,Folder,AlertCircle,
 FilePlus,FolderPlus,RefreshCw,Pencil,Trash2,Copy,Eye,EyeOff,
-FolderOpen,FileEdit,Inbox,Crosshair
+FolderOpen,FileEdit,Inbox,Crosshair,Download
 } from 'lucide-react'
 import { useSessionStore } from '@/store/session'
 import { useSidebarDetailStore } from '@/store/sidebarDetail'
@@ -218,6 +218,20 @@ export function ServerDetail({
       label: '编辑',
       icon: <FileEdit size={13} />,
       onClick: () => useServerDetailStore.getState().openEditor(profileId, node.path),
+    }] : []),
+    ...(isDesktopRuntime() && serverDetail.status === 'connected' && serverDetail.sessionId ? [{
+      id: 'download',
+      label: '下载到本机',
+      icon: <Download size={13} />,
+      onClick: async () => {
+        const detail = useServerDetailStore.getState().getStatus(profileId)
+        if (!active || detail.status !== 'connected' || !detail.sessionId) return
+        const paths = detail.selected.has(node.path) ? getSelectedNodes(profileId).map((item) => item.path) : [node.path]
+        const queue = useWorkspaceViewStore.getState().getSftpStore()
+        if (await queue.getState().downloadToLocal(detail.sessionId, paths)) {
+          toast.success('已加入下载队列', { action: { label: '查看队列', onClick: () => void openSftp() } })
+        }
+      },
     }] : []),
     { id: 'd1', label: '', divider: true },
     { id: 'newFile', label: '新建文件', icon: <FilePlus size={13} />, onClick: () => setNewFileDialog(true) },

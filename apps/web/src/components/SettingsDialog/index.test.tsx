@@ -2,6 +2,7 @@
 import { StrictMode, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as platform from '@/lib/platform'
 import { SettingsPage } from './index'
 
 let host: HTMLDivElement
@@ -17,6 +18,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function selectTab(label: string) {
@@ -67,4 +70,24 @@ it('整页设置通过返回应用或 Esc 退出', async () => {
   expect(onBack).toHaveBeenCalledTimes(1)
   await act(async () => back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   expect(onBack).toHaveBeenCalledTimes(2)
+})
+
+it('SFTP 设置显示系统下载目录，可更改并可恢复默认', async () => {
+  vi.spyOn(platform, 'isDesktopRuntime').mockReturnValue(true)
+  const defaults = { directory: '/Users/me/Downloads', isDefault: true }
+  const setDownloadDirectory = vi.fn(async ({ action }: { action: string }) =>
+    action === 'choose' ? { directory: '/Users/me/Work', isDefault: false } : defaults)
+  vi.stubGlobal('eizhu', { sftp: { getDownloadDirectory: vi.fn().mockResolvedValue(defaults), setDownloadDirectory } })
+  await act(async () => root.render(<SettingsPage onBack={() => undefined} />))
+  await act(async () => selectTab('SFTP'))
+  const panel = host.querySelector('[role="tabpanel"][data-state="active"]')!
+  const find = (label: string) => [...panel.querySelectorAll('button')].find((item) => item.textContent === label)
+  expect(panel.textContent).toContain(defaults.directory)
+  expect(find('恢复默认')).toBeUndefined()
+  await act(async () => find('更改目录')!.click())
+  expect(setDownloadDirectory).toHaveBeenLastCalledWith({ action: 'choose' })
+  expect(panel.textContent).toContain('/Users/me/Work')
+  await act(async () => find('恢复默认')!.click())
+  expect(setDownloadDirectory).toHaveBeenLastCalledWith({ action: 'reset' })
+  expect(panel.textContent).toContain(defaults.directory)
 })

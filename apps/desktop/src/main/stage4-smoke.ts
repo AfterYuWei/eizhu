@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { Server, utils } from 'ssh2'
 import type { Connection, SFTPWrapper } from 'ssh2'
-import type { BrowserWindow } from 'electron'
+import { dialog, type BrowserWindow } from 'electron'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -14,7 +14,7 @@ import { displayPath, nativePath } from '@eizhu/core/sftp/endpoint'
 import type { RuntimeHost } from './runtime-host.ts'
 import type { Windows } from './windows.ts'
 import { verifyEditorLayout } from './editor-layout-smoke.ts'
-import { SFTP_TRANSFER_CHUNK_BYTES } from '@eizhu/contracts'
+import { SFTP_DOWNLOAD_DIRECTORY_KEY, SFTP_TRANSFER_CHUNK_BYTES } from '@eizhu/contracts'
 
 function legacyFiles(sftp: SFTPWrapper) {
   const files = new Map<string, Buffer>([['/legacy.txt', Buffer.from('原文件必须保留')]])
@@ -132,6 +132,12 @@ export async function verifyStage4(
           session.on('sftp', (accept) => legacyFiles(accept()))
           return
         }
+        session.on('pty', (accept) => accept?.())
+        session.on('shell', (accept) => {
+          const shell = accept()
+          shell.on('data', () => undefined)
+          shell.on('error', () => undefined)
+        })
         session.on('subsystem', (accept, reject, info) => {
           if (info.name !== 'sftp') {
             reject()
@@ -601,6 +607,24 @@ export async function verifyStage4(
     await completed(droppedTask.id)
     assert.equal(await readFile(join(remote, 'dest', droppedName), 'utf8'), '外部拖入')
     step('electron-external-drop-passed')
+    const downloads = await call<{ directory: string; isDefault: boolean }>('sftp.getDownloadDirectory')
+    assert.equal(downloads.isDefault, true)
+    assert.equal(await realpath(downloads.directory), await realpath(join(root, '..', 'Downloads')))
+    const transferIds = new Set((await call<Array<{ id: string }>>('sftp.listTransfers', {})).map((task) => task.id))
+    await window.webContents.executeJavaScript(`document.querySelector('.sftp-cell-name[title="source"]')
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 200 }))`)
+    await wait(async () => await window.webContents.executeJavaScript(`(() => {
+      const item = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === '下载到本机');
+      if (!item) return false;
+      item.click();
+      return true;
+    })()`) || undefined)
+    const localDownload = await wait(async () => (await call<Array<{ id: string; file_name: string; direction: string }>>('sftp.listTransfers', {}))
+      .find((task) => task.direction === 'download' && task.file_name === 'source' && !transferIds.has(task.id)))
+    await completed(localDownload.id)
+    assert.equal(await readFile(join(downloads.directory, 'source', '配置.json'), 'utf8'), '安全保存\r\n')
+    assert.ok((await stat(join(downloads.directory, 'source', 'empty'))).isDirectory())
+    step('electron-download-menu-passed')
     let fileSessions = await call<Array<{ id: string; profile_id: string }>>('sftp.listSessions')
     let uiSession = fileSessions.find((session) => session.profile_id === profileId && session.id !== sessionId)
     assert.ok(uiSession, 'SFTP 页面拥有自己的内部服务器连接')
@@ -653,6 +677,40 @@ export async function verifyStage4(
     await wait(async () => (await window.webContents.executeJavaScript(`document.querySelector('#workspace-sftp').hidden`)) ? true : undefined)
     await window.webContents.executeJavaScript(`document.querySelector('.shell-tab-close').click()`)
     step('sftp-ui-captured')
+    const customDirectory = join(root, '..', 'Custom Downloads')
+    await mkdir(customDirectory)
+    const showOpenDialog = dialog.showOpenDialog
+    try {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [customDirectory] })
+      assert.deepEqual(await call('sftp.setDownloadDirectory', { action: 'choose' }), {
+        directory: await realpath(customDirectory), isDefault: false,
+      })
+      const settings = await runtime.call<Record<string, string>>('settings.read')
+      assert.equal(settings[SFTP_DOWNLOAD_DIRECTORY_KEY], await realpath(customDirectory))
+    } finally {
+      dialog.showOpenDialog = showOpenDialog
+    }
+    const terminal = await call<{ session_id: string }>('session.create', { request: { profile_id: profileId } })
+    try {
+      await wait(async () => (await call<Array<{ id: string; status: string }>>('session.list'))
+        .find((item) => item.id === terminal.session_id && item.status === 'connected'))
+      const detail = await call<{ session_id: string }>('serverDetail.create', { profileId })
+      try {
+        const result = await call<{ tasks: Array<{ id: string }> }>('sftp.downloadToLocal', {
+          sessionId: detail.session_id, localSessionId: localId, paths: [source + '/binary'],
+        })
+        await completed(result.tasks[0].id)
+        assert.deepEqual(await readFile(join(customDirectory, 'binary')), Buffer.from([0, 255, 0]))
+      } finally {
+        await call('serverDetail.close', { sessionId: detail.session_id })
+      }
+    } finally {
+      await call('session.close', { id: terminal.session_id })
+    }
+    assert.deepEqual(await call('sftp.setDownloadDirectory', { action: 'reset' }), downloads)
+    const settings = await runtime.call<Record<string, string>>('settings.read')
+    assert.equal(settings[SFTP_DOWNLOAD_DIRECTORY_KEY], undefined)
+    step('ssh-sidebar-download-passed')
     const bytes = await readFile(join(root, 'workspaces', 'offline', 'workspace.sqlite'))
     assert.equal(bytes.includes(Buffer.from('upload.txt')), false)
     const removed = await call<{ deleted: number; failed: number }>('sftp.delete', {
@@ -696,6 +754,7 @@ export async function verifyStage4(
       encryptedCheckpoints: true,
       singletonPage: true,
       electronExternalDrop: true,
+      downloadToLocal: { menu: true, sshSidebarSession: true, directoryStructure: true, customDirectory: true },
       navigationRetainsConnections: true,
       navigationRetainsTransfer: true,
       reconnect: { passed: true, restoredPath: true, queueRecoveryRequiresConfirmation: true, screenshots: ['stage4-sftp-disconnected.png', 'stage4-sftp-reconnected.png'] },

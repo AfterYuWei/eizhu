@@ -7,7 +7,7 @@ import { Select,SelectContent,SelectItem,SelectTrigger,SelectValue } from '@/com
 import { Switch } from '@/components/ui/switch';
 import { Button } from '@/components/ui/button';
 import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
-import { ArrowLeft,Monitor,Terminal,Palette,Type,ChevronRight,DatabaseBackup,CloudSync,Info,FileText,UserRound } from 'lucide-react';
+import { ArrowLeft,Monitor,Terminal,Palette,Type,ChevronRight,DatabaseBackup,CloudSync,Info,FileText,UserRound,FolderOpen } from 'lucide-react';
 import { AccountIdentity } from '@/components/Layout/AccountIdentity';
 import { TerminalThemePicker } from './TerminalThemePicker';
 import { BackupPanel } from './BackupPanel';
@@ -20,6 +20,7 @@ import { AiIcon } from '@/lib/serverIcons';
 import { isTestBuild } from '@/lib/updater';
 import { isDesktopRuntime } from '@/lib/platform';
 import { AccountPanel } from './AccountPanel';
+import { SftpPanel } from './SftpPanel';
 import { themeOptions,appFontFamilyOptions,terminalFontFamilyOptions,terminalFontFamilyCNOptions,} from './options';
 interface SettingsPageProps {
     onBack: () => void;
@@ -27,7 +28,7 @@ interface SettingsPageProps {
     initialBackupFiles?: boolean;
     onTabChange?: (tab: SettingsTab) => void;
 }
-export type SettingsTab = 'appearance' | 'terminal' | 'backup' | 'account' | 'sync' | 'logs' | 'diagnostics' | 'about' | 'ai';
+export type SettingsTab = 'appearance' | 'terminal' | 'sftp' | 'backup' | 'account' | 'sync' | 'logs' | 'diagnostics' | 'about' | 'ai';
 const baseTabs: {
     key: SettingsTab;
     label: string;
@@ -36,6 +37,7 @@ const baseTabs: {
     { key: 'account', label: '账号', icon: UserRound },
     { key: 'appearance', label: '外观', icon: Palette },
     { key: 'terminal', label: '终端', icon: Terminal },
+    { key: 'sftp', label: 'SFTP', icon: FolderOpen },
     { key: 'ai', label: 'AI 助手', icon: AiIcon },
     { key: 'backup', label: '数据备份', icon: DatabaseBackup },
     { key: 'sync', label: '云同步', icon: CloudSync },
@@ -50,10 +52,10 @@ export function SettingsPage({ onBack, initialTab = 'appearance', initialBackupF
     }, []);
     const { theme, setTheme, fontSize, setFontSize, fontFamily, setFontFamily, fontFamilyCN, setFontFamilyCN, appFontSize, setAppFontSize, appFontFamily, setAppFontFamily, terminalTheme, setTerminalTheme, terminalLogHighlight, setTerminalLogHighlight, terminalPopupMenu, setTerminalPopupMenu, } = useSettingsStore();
     const currentThemeLabel = terminalThemes.find((t) => t.id === terminalTheme)?.label ?? '跟随应用';
-    const tabs = isDesktopRuntime() && isTestBuild()
+    const desktop = isDesktopRuntime();
+    const tabs = desktop && isTestBuild()
         ? [...baseTabs.slice(0, -1), { key: 'logs' as const, label: '日志', icon: FileText }, baseTabs.at(-1)!]
-        :
-            baseTabs;
+        : desktop ? baseTabs : baseTabs.filter((tab) => tab.key !== 'sftp');
     return (<section ref={page} className="settings-page" aria-label="设置" onKeyDown={(event) => {
             if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]'))
                 return;
@@ -235,6 +237,7 @@ export function SettingsPage({ onBack, initialTab = 'appearance', initialBackupF
               {isDesktopRuntime() && <HistoryPanel />}
             </TabsContent>
 
+            {desktop && <TabsContent value="sftp" className="settings-content"><SftpPanel /></TabsContent>}
             <TabsContent value="backup" className="settings-content"><BackupPanel initialTab={initialBackupFiles ? 'files' : 'backup'} /></TabsContent>
             <TabsContent value="ai" className="settings-content"><AiPanel /></TabsContent>
 
