@@ -49,21 +49,23 @@ const messages: Record<string, [string, string]> = {
   MAIL_NOT_CONFIGURED: ['ACCOUNT_MAIL_UNAVAILABLE', '邮件服务尚未配置，请联系管理员'],
 }
 
-function responseError(response: HttpResponse, registration = false): DesktopError {
+function responseError(response: HttpResponse, authPath?: string): DesktopError {
   let code = ''
   try {
     code = remoteError.parse(JSON.parse(new TextDecoder().decode(response.body))).code
   } catch {
     /* Raw server bodies never reach UI or diagnostics. */
   }
-  if (registration && response.status === 401 && (code === 'UNAUTHENTICATED' || !messages[code]))
+  const known = messages[code]
+  if (authPath === 'master/register' && response.status === 401 && (code === 'UNAUTHENTICATED' || !known))
     return new DesktopError({
       code: 'ACCOUNT_ACCESS_DENIED',
       message: '账号服务拒绝注册，请联系管理员检查注册权限与受限模式',
     })
-  const known = messages[code]
   if (known) return new DesktopError({ code: known[0], message: known[1] })
-  if (response.status === 401)
+  // A proxy can return a generic 401 without checking the refresh token.
+  const unconfirmedRefresh = authPath === 'refresh' && response.status === 401
+  if (response.status === 401 && !unconfirmedRefresh)
     return new DesktopError({ code: 'ACCOUNT_NOT_LOGGED_IN', message: '登录已失效，请重新登录' })
   if (response.status === 403)
     return new DesktopError({
@@ -84,7 +86,7 @@ function responseError(response: HttpResponse, registration = false): DesktopErr
   return new DesktopError({
     code: 'ACCOUNT_UNAVAILABLE',
     message: '账号服务暂时不可用，本地数据已保留',
-    retryable: response.status >= 500,
+    retryable: response.status >= 500 || unconfirmedRefresh,
   })
 }
 
@@ -128,7 +130,7 @@ export class AccountClient {
       if (response.body.byteLength > (scope === 'auth' ? 131072 : 50 * 1024 * 1024))
         fail('ACCOUNT_PROTOCOL', '账号响应超出大小限制')
       if (response.status < 200 || response.status >= 300)
-        throw responseError(response, scope === 'auth' && path === 'master/register')
+        throw responseError(response, scope === 'auth' ? path : undefined)
       if (!schema) return undefined as T
       try {
         return schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(response.body)))

@@ -193,6 +193,49 @@ test('concurrent expiry refreshes once, persists rotation and exposes only publi
   }
 })
 
+test('background renewal refreshes short-lived tokens before expiry without repeatedly rotating them on use', async (context) => {
+  const now = Date.now()
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now })
+  const identity = accountWorkspace(42),
+    initial = session()
+  initial.tokens!.expiresAt = now + 20_000
+  const store = storage(identity, initial)
+  let requests = 0
+  const service = new AccountService(
+    store.api,
+    async (request) => {
+      assert.ok(request.url.endsWith('/refresh'))
+      requests++
+      return response(200, {
+        accessToken: `access-${requests}`,
+        refreshToken: `refresh-${requests}`,
+        expiresIn: 20,
+        user,
+      })
+    },
+    identity,
+    () => {},
+  )
+  try {
+    service.start()
+    await setImmediate()
+    assert.equal((await service.syncToken()).token, 'old-access')
+    context.mock.timers.tick(15_999)
+    await setImmediate()
+    assert.equal(requests, 0)
+    context.mock.timers.tick(1)
+    await setImmediate()
+    assert.equal((await service.syncToken()).token, 'access-1')
+    assert.equal(store.rows.get(identity.id)?.tokens?.refreshToken, 'refresh-1')
+    context.mock.timers.tick(16_000)
+    await setImmediate()
+    assert.equal((await service.syncToken()).token, 'access-2')
+    assert.equal(requests, 2)
+  } finally {
+    await service.close()
+  }
+})
+
 test('offline refresh keeps the session, bounds retries and resumes automatically after reconnecting', async (context) => {
   context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   const identity = accountWorkspace(42),
@@ -243,9 +286,9 @@ test('offline refresh keeps the session, bounds retries and resumes automaticall
   }
 })
 
-test('refresh rate limits and server errors preserve credentials and respect the retry delay', async (context) => {
+test('refresh rate limits, server errors and generic 401s preserve credentials and respect the retry delay', async (context) => {
   context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
-  for (const status of [429, 503]) {
+  for (const status of [429, 503, 401]) {
     const identity = accountWorkspace(42),
       initial = session(),
       store = storage(identity, initial)
@@ -275,6 +318,47 @@ test('refresh rate limits and server errors preserve credentials and respect the
     } finally {
       await service.close()
     }
+  }
+})
+
+test('a resource rejecting a renewed access token cannot clear the refresh token', async () => {
+  const identity = accountWorkspace(42),
+    initial = session()
+  initial.tokens!.expiresAt = Date.now() + 3600000
+  const store = storage(identity, initial)
+  let rejected = 0,
+    refreshed = 0
+  const service = new AccountService(
+    store.api,
+    async (request) => {
+      if (request.url.endsWith('/refresh')) {
+        refreshed++
+        return response(200, {
+          accessToken: 'new-access',
+          refreshToken: 'new-refresh',
+          expiresIn: 1800,
+          user,
+        })
+      }
+      assert.equal(request.headers.authorization, rejected === 0 ? 'Bearer old-access' : 'Bearer new-access')
+      if (rejected++ < 2) return response(401, { code: 'UNAUTHENTICATED' })
+      return response(200, user)
+    },
+    identity,
+    () => {},
+  )
+  try {
+    await assert.rejects(
+      service.execute('account.me', undefined),
+      (error: unknown) =>
+        error instanceof DesktopError && error.error.code === 'ACCOUNT_UNAVAILABLE' && error.retryable,
+    )
+    assert.equal((await store.api.status()).sessionState, 'authenticated')
+    assert.equal(store.rows.get(identity.id)?.tokens?.refreshToken, 'new-refresh')
+    await service.execute('account.me', undefined)
+    assert.equal(refreshed, 1)
+  } finally {
+    await service.close()
   }
 })
 

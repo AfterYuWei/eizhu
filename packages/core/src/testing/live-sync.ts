@@ -15,6 +15,7 @@ export interface LiveActor {
   logout(): Promise<void>
   faults: {
     forceMe401: boolean
+    forceEvent401: boolean
     dropRefresh: boolean
     dropPush: boolean
     pushCount: number
@@ -161,9 +162,32 @@ export async function acceptLiveSync(
   assert.equal((await status(a)).initialized, false)
   await a.call('sync.bootstrap', { token: preview.token, mode: 'merge' })
   await settled(a)
+
+  phase('independent-sessions')
+  await b.login('account.login', email, password)
+  const refreshA = a.faults.refreshCount,
+    refreshB = b.faults.refreshCount
+  a.faults.forceMe401 = true
+  b.faults.forceMe401 = true
+  await Promise.all([a.call('account.me'), b.call('account.me')])
+  assert.equal(a.faults.refreshCount, refreshA + 1)
+  assert.equal(b.faults.refreshCount, refreshB + 1)
+  await b.logout()
+  assert.equal((await b.call<AccountStatus>('account.status')).sessionState, 'anonymous')
+  assert.equal(await b.faults.revokeOldRefresh(), true)
+  a.faults.forceMe401 = true
+  await a.call('account.me')
+  assert.equal(a.faults.refreshCount, refreshA + 2)
+  checks.push('同一账号双端同时登录并各自续期；一端退出后另一端仍可续期')
+
   await b.login('account.login', email, password)
   assert.equal((await status(b)).unlocked, true)
+  b.faults.forceEvent401 = true
   await bootstrap(b, false)
+  await wait(async () => b.events.opened > 0 && b.events.hints > 0, '通知连接在令牌续期后恢复')
+  assert.equal(b.faults.refreshCount, refreshB + 2)
+  assert.equal((await b.call<AccountStatus>('account.status')).sessionState, 'authenticated')
+  checks.push('同步通知拒绝访问令牌后自动续期并重连')
   assert.ok((await b.call<Array<{ id: string }>>('group.list')).some((g) => g.id === offline.id))
   checks.push('密钥包装、设备登记、固定水位快照；确认前不上传，离线合并保留，第二目录拉取成功')
 
