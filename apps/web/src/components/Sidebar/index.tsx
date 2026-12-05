@@ -48,6 +48,7 @@ export function Sidebar({ onAddServer }: {
         x: number;
         y: number;
         profile: Profile;
+        focusedRow: HTMLElement | null;
     } | null>(null);
     const [groupMenu, setGroupMenu] = useState<{
         x: number;
@@ -136,7 +137,8 @@ export function Sidebar({ onAddServer }: {
     const handleProfileContextMenu = (e: React.MouseEvent, profile: Profile) => {
         e.preventDefault();
         e.stopPropagation();
-        setProfileMenu({ x: e.clientX, y: e.clientY, profile });
+        const focusedRow = document.activeElement?.closest<HTMLElement>('.srv') ?? null;
+        setProfileMenu({ x: e.clientX, y: e.clientY, profile, focusedRow });
     };
     const handleAddServer = (groupId?: string) => {
         if (onAddServer) onAddServer(groupId);
@@ -218,7 +220,7 @@ export function Sidebar({ onAddServer }: {
             : `${profile.username}@${profile.host}`;
         return (<Tooltip key={profile.id}>
     <TooltipTrigger asChild>
-    <div key={profile.id} className={`srv ${status === 'disconnected' ? 'offline' : ''} ${isSelected || isActive ? 'active' : ''}`} role="button" tabIndex={0} title={`${profile.name} · ${meta}`} onPointerDown={(e) => { if (!(e.target as HTMLElement).closest('button'))
+    <div key={profile.id} className={`srv ${status === 'disconnected' ? 'offline' : ''} ${isSelected || isActive ? 'active' : ''}`} role="button" tabIndex={0} onPointerDown={(e) => { if (!(e.target as HTMLElement).closest('button'))
             serverDrag.start(e, { profileId: profile.id, name: profile.name }); }} onClick={(e) => {
                 e.stopPropagation();
                 setSelectedProfileId(profile.id);
@@ -319,7 +321,13 @@ export function Sidebar({ onAddServer }: {
               </>)}
           </div>
       {/* Profile context menu */}
-      {profileMenu && (<SftpContextMenu sidebarPopover x={profileMenu.x} y={profileMenu.y} onClose={() => setProfileMenu(null)} items={[
+      {profileMenu && (<SftpContextMenu sidebarPopover x={profileMenu.x} y={profileMenu.y} onClose={() => setProfileMenu(null)} onCloseAutoFocus={() => {
+            const row = profileMenu.focusedRow;
+            if (!row) return;
+            // 菜单恢复键盘焦点时，跳过服务器行的提示。
+            row.setAttribute('data-tooltip-focus-restore', '');
+            queueMicrotask(() => row.removeAttribute('data-tooltip-focus-restore'));
+        }} items={[
                 { id: 'connect', label: '连接', icon: <Server size={13}/>, onClick: () => handleConnect(profileMenu.profile) },
                 { id: 'edit', label: '编辑', icon: <Edit size={13}/>, onClick: () => handleEditProfile(profileMenu.profile) },
                 { id: 'copy-ip', label: '复制 IP', icon: <Copy size={13}/>, onClick: () => {

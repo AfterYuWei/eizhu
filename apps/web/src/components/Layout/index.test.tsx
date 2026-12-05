@@ -108,7 +108,8 @@ it('子分组右键新建服务器时预选该子分组并提交其 ID，空白�
   expect(document.getElementById('profile-group')?.textContent).toBe('无分组')
 })
 
-it.each(['2001:db8::12', 'server.example.test'])('服务器右键复制 IP 时只写入配置的主机地址 %s', async (address) => {
+it.each(['2001:db8::12', 'server.example.test'])('服务器右键复制 IP 时写入主机地址并收起其提示 %s', async (address) => {
+  vi.useFakeTimers()
   useProfileStore.setState({ profiles: [{
     id: 'p', name: '服务器', host: address, port: 2200, username: 'deploy', auth_type: 'agent',
     proxy: { type: 'direct' }, tags: [], options: '{}', note: '', sort_order: 0, created_at: '', updated_at: '',
@@ -116,9 +117,19 @@ it.each(['2001:db8::12', 'server.example.test'])('服务器右键复制 IP 时�
   await render()
   const write = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('eizhu', { clipboard: { write } })
-  await selectContextMenu(sidebar().querySelector('.srv')!, '复制 IP')
+  const row = sidebar().querySelector<HTMLElement>('.srv')!
+  await act(async () => row.focus())
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(address)
+  await selectContextMenu(row, '复制 IP')
+  await act(async () => vi.advanceTimersByTime(500))
   expect(write).toHaveBeenCalledExactlyOnceWith({ text: address })
   expect(document.querySelector('[role="menu"]')).toBeNull()
+  expect(document.activeElement).toBe(row)
+  expect(document.querySelector('[role="tooltip"]')).toBeNull()
+  expect(row.hasAttribute('title')).toBe(false)
+  await hover(row, 'pointermove')
+  await act(async () => vi.advanceTimersByTime(300))
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(address)
 })
 
 it('侧栏打开片段管理，快捷键打开独立快选器并固定调用时的终端', async () => {
