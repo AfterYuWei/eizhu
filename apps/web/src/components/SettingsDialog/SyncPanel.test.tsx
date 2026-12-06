@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { DesktopError } from '@eizhu/contracts'
 import { SyncPanel } from './SyncPanel'
 import { syncApi } from '@/api/sync'
 import { vaultApi } from '@/api/vault'
@@ -94,6 +95,8 @@ const click = async (text: string) =>
     ;[...document.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === text)!.click()
   })
 it('defaults to previewing offline data; cancel preserves login and never bootstraps', async () => {
+  expect(host.querySelector('[aria-label="同步冲突"]')).toBeNull()
+  expect(host.textContent).not.toContain('冲突 0 条')
   await click('预览首次接入')
   expect(syncApi.preview).toHaveBeenCalledWith(true)
   expect(host.textContent).toContain('离线 1 条 · 账号本地 1 条 · 云端 3 条 · 冲突 1 条')
@@ -106,7 +109,9 @@ it('uploads only after explicit merge confirmation and explains full replacement
   await click('预览首次接入')
   await click('使用本地')
   expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('云端独有条目将提交删除标记')
-  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('新增 1 条 · 覆盖 0 条 · 移除 2 条')
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain(
+    '新增 1 条 · 覆盖 0 条 · 移除 2 条',
+  )
   expect(syncApi.bootstrap).not.toHaveBeenCalled()
   await click('取消')
   await click('确认合并')
@@ -152,10 +157,12 @@ it('keeps conflict actions inside an independent dialog and only applies explici
     status: 'paused',
   })
   await act(async () => useSyncStore.getState().refresh())
-  expect(host.textContent).toContain('1 项冲突待处理')
+  const notice = host.querySelector('[role="group"][aria-label="同步冲突"]')!
+  expect(notice.textContent).toContain('1 项冲突待处理')
+  expect(notice.querySelector('button')?.getAttribute('data-variant')).toBe('destructive')
   expect(host.textContent).not.toContain('Mock 服务器')
   expect(document.querySelector('[role="dialog"]')).toBeNull()
-  await click('处理冲突')
+  await click('解决冲突')
   const dialog = () => document.querySelector('[role="dialog"]')!
   expect(dialog().textContent).toContain('合并工作台')
   expect(host.textContent).not.toContain('整条用本机')
@@ -181,9 +188,12 @@ it('keeps conflict actions inside an independent dialog and only applies explici
   await click('稍后处理')
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   expect(syncApi.resolveConflicts).not.toHaveBeenCalled()
-  await click('处理冲突')
+  await click('解决冲突')
   await click('预览已选（1）')
   expect(syncApi.resolveConflicts).not.toHaveBeenCalled()
+  const result = dialog().querySelector('.sync-conflict-preview')!
+  expect(result.textContent).toContain('主机地址 本机')
+  expect(result.textContent).toContain('备注 云端')
   vi.mocked(syncApi.conflicts).mockResolvedValue([])
   await click('应用至本机')
   expect(syncApi.resolveConflicts).toHaveBeenCalledWith({
@@ -200,11 +210,12 @@ it('keeps conflict actions inside an independent dialog and only applies explici
     ],
   })
   expect(dialog().textContent).toContain('本次冲突已处理')
+  expect(host.querySelector('[aria-label="同步冲突"]')).toBeNull()
   expect(useAccountStore.getState().status?.syncEnabled).toBe(false)
 })
 
-it('opens a focused conflict in the dialog and does not replay stale staged selections', async () => {
-  const conflict = {
+it('opens a focused conflict and invalidates only stale decisions after leaving an outdated preview', async () => {
+  const conflict: SyncConflict = {
     itemType: 'snippet' as const,
     itemId: 'deleted',
     name: '删除冲突',
@@ -217,24 +228,90 @@ it('opens a focused conflict in the dialog and does not replay stale staged sele
     local: null,
     remote: { name: '删除冲突', content: 'echo mock' },
   }
-  vi.mocked(syncApi.conflicts).mockResolvedValue([conflict])
+  const other: SyncConflict = {
+    ...conflict,
+    itemId: 'other',
+    name: '命令冲突',
+    localDeleted: false,
+    local: { content: 'echo local' },
+  }
+  vi.mocked(syncApi.conflicts).mockResolvedValue([other, conflict])
   await act(async () => useSyncStore.getState().refresh())
   await act(async () => useSyncStore.getState().focusConflict('snippet', 'deleted'))
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('删除与修改冲突')
+  const dialog = () => document.querySelector('[role="dialog"]')!
+  expect(dialog().textContent).toContain('删除与修改冲突')
   expect(document.querySelector('[aria-label="保留本机删除"]')?.getAttribute('data-deleted')).toBe('true')
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('echo mock')
+  expect(dialog().textContent).toContain('echo mock')
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="恢复云端条目"]')!.click())
   expect(document.querySelector('[aria-label="恢复云端条目"]')?.getAttribute('aria-pressed')).toBe('true')
   expect(document.querySelector('[aria-label="保留本机删除"]')?.getAttribute('aria-pressed')).toBe('false')
   await click('暂存此项')
-  vi.mocked(syncApi.conflicts).mockResolvedValue([{ ...conflict, localRevision: 5 }])
+  await click('整条用本机')
+  await click('暂存此项')
+  await click('预览已选（2）')
+  expect(dialog().textContent).toContain('从云端恢复到本机')
+  vi.mocked(syncApi.conflicts).mockResolvedValue([other, { ...conflict, remoteRevision: 3 }])
   await act(async () => useSyncStore.getState().refresh())
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('数据已变化')
-  const preview = [...document.querySelectorAll<HTMLButtonElement>('button')].find(
-    (button) => button.textContent === '预览已选（1）',
-  )!
-  expect(preview.disabled).toBe(true)
+  expect(dialog().textContent).toContain('预览中的数据已变化')
+  await click('应用至本机')
   expect(syncApi.resolveConflicts).not.toHaveBeenCalled()
+  await click('返回核对')
+  expect(dialog().textContent).toContain('已暂存 1 / 2 项')
+  await act(async () =>
+    [...dialog().querySelectorAll<HTMLButtonElement>('.sync-conflict-list button')]
+      .find((button) => button.textContent?.includes('需重新核对'))!
+      .click(),
+  )
+  expect(document.querySelector('[aria-label="恢复云端条目"]')?.getAttribute('aria-pressed')).toBe('false')
+  await click('预览已选（1）')
+  expect(dialog().textContent).toContain('仍有 1 项待处理')
+  expect(dialog().textContent).not.toContain('删除冲突')
+  vi.mocked(syncApi.conflicts).mockResolvedValue([{ ...conflict, remoteRevision: 3, localRevision: 5 }])
+  await click('应用至本机')
+  expect(syncApi.resolveConflicts).toHaveBeenCalledWith({
+    localRevision: 4,
+    resolutions: [
+      {
+        itemType: 'snippet',
+        itemId: 'other',
+        remoteRevision: 2,
+        remoteSource: 'cloud',
+        choice: 'keep_local',
+      },
+    ],
+  })
+  expect(dialog().textContent).toContain('已暂存 0 / 1 项')
+})
+
+it('requires a new decision after a version rejection even if refresh still returns the same snapshot', async () => {
+  const conflict: SyncConflict = {
+    itemType: 'group',
+    itemId: 'group',
+    name: '分组冲突',
+    reason: 'concurrent_edit',
+    remoteRevision: 1,
+    localRevision: 2,
+    localDeleted: false,
+    remoteDeleted: false,
+    local: { name: '本机分组' },
+    remote: { name: '云端分组' },
+  }
+  vi.mocked(syncApi.conflicts).mockResolvedValue([conflict])
+  vi.mocked(syncApi.resolveConflicts).mockRejectedValueOnce(
+    new DesktopError({ code: 'CONFLICT_CHANGED', message: '冲突内容已变化' }),
+  )
+  await act(async () => useSyncStore.getState().refresh())
+  await click('解决冲突')
+  await click('整条用本机')
+  await click('暂存此项')
+  await click('预览已选（1）')
+  await click('应用至本机')
+  await click('应用至本机')
+  expect(syncApi.resolveConflicts).toHaveBeenCalledTimes(1)
+  await click('返回核对')
+  const dialog = document.querySelector('[role="dialog"]')!
+  expect(dialog.textContent).toContain('需重新核对')
+  expect(dialog.querySelector('[aria-label="名称：采用本机"]')?.getAttribute('aria-pressed')).toBe('false')
 })
 
 it('explains credential differences, reveals both versions only on demand and clears them on close', async () => {
@@ -363,7 +440,7 @@ it('discards staged choices when account ownership changes, even if conflict IDs
   }
   vi.mocked(syncApi.conflicts).mockResolvedValue([conflict])
   await act(async () => useSyncStore.getState().refresh())
-  await click('处理冲突')
+  await click('解决冲突')
   await click('整条用本机')
   await click('暂存此项')
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain('已暂存 1 / 1 项')

@@ -78,11 +78,12 @@ export function ProfileForm({ open, onOpenChange, profile, presetGroupId }: Prof
     const [passwordVisible, setPasswordVisible] = useState(false);
     const [proxyPasswordVisible, setProxyPasswordVisible] = useState(false);
     const [connectionTest, setConnectionTest] = useState<ConnectionTest | null>(null);
-    const [showTestFeedback, setShowTestFeedback] = useState(false);
+    const [testFeedbackHovered, setTestFeedbackHovered] = useState(false);
+    const [heldTestDraft, setHeldTestDraft] = useState<symbol | null>(null);
     // 配置变化或表单重新打开后，旧测试结果不再对应当前草稿。
     const testDraft = useMemo(() => Symbol(open ? form.auth_type : 'closed'), [form, open]);
     const testFeedbackId = useId();
-    const testDismissTimer = useRef<number | undefined>(undefined);
+    const testHoverTimer = useRef<number | undefined>(undefined);
     const testing = connectionTest?.status === 'testing';
     const currentTest = connectionTest?.draft === testDraft ? connectionTest : null;
     const testResult = currentTest?.status === 'finished' ? currentTest.result : undefined;
@@ -90,8 +91,14 @@ export function ProfileForm({ open, onOpenChange, profile, presetGroupId }: Prof
     const testStages = testResult?.stages.filter((stage) =>
         stage.message !== testResult.message || stage.profile_name || stage.fingerprint || stage.known_fingerprint,
     );
-    const testFeedbackVisible = open && showTestFeedback && Boolean(testMessage);
-    useEffect(() => () => window.clearTimeout(testDismissTimer.current), []);
+    const testFeedbackHeld = heldTestDraft === testDraft;
+    const testFeedbackVisible = open && Boolean(testMessage) && (testFeedbackHeld || testFeedbackHovered);
+    useEffect(() => {
+        if (!testFeedbackHeld || !currentTest || currentTest.status === 'testing') return;
+        const timer = window.setTimeout(() => setHeldTestDraft(null), 3000);
+        return () => window.clearTimeout(timer);
+    }, [currentTest, testFeedbackHeld]);
+    useEffect(() => () => window.clearTimeout(testHoverTimer.current), []);
     const [iconOpen, setIconOpen] = useState(false);
     const [uploadingKey, setUploadingKey] = useState(false);
     const [selectedVaultItem, setSelectedVaultItem] = useState<VaultItem | null>(null);
@@ -182,8 +189,7 @@ export function ProfileForm({ open, onOpenChange, profile, presetGroupId }: Prof
     };
     const runConnectionTest = async () => {
         if (testing || !formRef.current?.reportValidity() || !validateConnection()) return;
-        window.clearTimeout(testDismissTimer.current);
-        setShowTestFeedback(true);
+        setHeldTestDraft(testDraft);
         setConnectionTest({ draft: testDraft, status: 'testing' });
         setError('');
         try {
@@ -212,10 +218,15 @@ export function ProfileForm({ open, onOpenChange, profile, presetGroupId }: Prof
             setConnectionTest({ draft: testDraft, status: 'failed', message: failure?.error?.message || failure?.message || '连接测试失败' });
         }
     };
-    const dismissTestAfterPointerLeave = (event: React.PointerEvent) => {
+    const handleTestPointerEnter = (event: React.PointerEvent) => {
         if (event.pointerType === 'touch') return;
-        window.clearTimeout(testDismissTimer.current);
-        testDismissTimer.current = window.setTimeout(() => setShowTestFeedback(false), 140);
+        window.clearTimeout(testHoverTimer.current);
+        setTestFeedbackHovered(true);
+    };
+    const handleTestPointerLeave = (event: React.PointerEvent) => {
+        if (event.pointerType === 'touch') return;
+        window.clearTimeout(testHoverTimer.current);
+        testHoverTimer.current = window.setTimeout(() => setTestFeedbackHovered(false), 140);
     };
     const handlePrivateKeyUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
@@ -506,16 +517,16 @@ export function ProfileForm({ open, onOpenChange, profile, presetGroupId }: Prof
         </form>
 
         <div className="pf-footer">
-          <Popover open={testFeedbackVisible} onOpenChange={setShowTestFeedback}>
+          <Popover open={testFeedbackVisible} onOpenChange={(nextOpen) => {
+              if (nextOpen) return;
+              setHeldTestDraft(null);
+              setTestFeedbackHovered(false);
+          }}>
             <PopoverAnchor asChild>
               <Button type="button" variant="outline" onClick={runConnectionTest} disabled={loading} aria-disabled={testing || undefined}
                 aria-expanded={testFeedbackVisible} aria-controls={testFeedbackVisible ? testFeedbackId : undefined} className="pf-btn-test"
-                onPointerEnter={(event) => {
-                    if (event.pointerType === 'touch') return;
-                    window.clearTimeout(testDismissTimer.current);
-                    if (currentTest) setShowTestFeedback(true);
-                }}
-                onPointerLeave={dismissTestAfterPointerLeave}>
+                onPointerEnter={handleTestPointerEnter}
+                onPointerLeave={handleTestPointerLeave}>
                 {testing ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true"/> : <Network size={14} aria-hidden="true"/>}
                 {testing ? '测试中…' : '测试连接'}
               </Button>
@@ -525,8 +536,8 @@ export function ProfileForm({ open, onOpenChange, profile, presetGroupId }: Prof
               className="pf-test-result"
               onOpenAutoFocus={(event) => event.preventDefault()}
               onCloseAutoFocus={(event) => event.preventDefault()}
-              onPointerEnter={() => window.clearTimeout(testDismissTimer.current)}
-              onPointerLeave={dismissTestAfterPointerLeave}>
+              onPointerEnter={handleTestPointerEnter}
+              onPointerLeave={handleTestPointerLeave}>
               <div className="pf-test-summary" data-status={testResult?.success ? 'success' : 'error'}>
                 {testResult?.success ? <CheckCircle2 size={15} aria-hidden="true"/> : <XCircle size={15} aria-hidden="true"/>}
                 <span>{testMessage}</span>

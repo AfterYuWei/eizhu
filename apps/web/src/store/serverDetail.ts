@@ -5,7 +5,7 @@ import { editApi } from '@/api/edit'
 import { openEditorFile } from '@/lib/editorWindow'
 import { useProfileStore } from '@/store/profile'
 import type { ServerInfo } from '@/api/serverDetail'
-import { normalizeCommandError } from '@eizhu/contracts'
+import { DesktopError, normalizeCommandError } from '@eizhu/contracts'
 
 // --- File tree node (supports lazy-loaded children) ---
 
@@ -115,6 +115,10 @@ function mapEntriesToNodes(entries: Awaited<ReturnType<typeof serverDetailApi.li
 }
 
 let nextRequestId = 0
+const connectionLossCodes = new Set([
+  'SSH_NOT_CONNECTED', 'SFTP_NOT_CONNECTED', 'NOT_FOUND', 'CANCELLED', 'SSH_EXEC_TIMEOUT',
+  'CONNECTION_LOST', 'SFTP_TIMEOUT',
+])
 
 export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
   details: {},
@@ -375,7 +379,7 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
       })
     } catch (err) {
       const error = normalizeCommandError(err)
-      const disconnected = ['SSH_NOT_CONNECTED', 'SFTP_NOT_CONNECTED', 'NOT_FOUND', 'CANCELLED', 'SSH_EXEC_TIMEOUT'].includes(error.error.code)
+      const disconnected = connectionLossCodes.has(error.error.code)
       set((s) => {
         const current = s.details[profileId]
         if (!current || current.sessionId !== sessionId || current.requestId !== requestId || current.currentPath !== path) return s
@@ -481,15 +485,19 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
 
   mkdir: async (profileId: string, path: string) => {
     const detail = get().details[profileId]
-    if (!detail?.sessionId) return
+    if (!detail?.sessionId || detail.status !== 'connected')
+      throw new DesktopError({ code: 'SFTP_NOT_CONNECTED', message: '文件连接尚未就绪，请稍后重试' })
     try {
       await serverDetailApi.mkdir(detail.sessionId, path)
-      const parentPath = path.substring(0, path.lastIndexOf('/')) || '/'
-      await get().listFiles(profileId, parentPath)
     } catch (err) {
-      console.error('mkdir failed', err)
-      throw err
+      const error = normalizeCommandError(err)
+      if (!connectionLossCodes.has(error.error.code)) throw error
+      if (get().details[profileId]?.requestId === detail.requestId) get().markDisconnected(profileId)
+      throw new DesktopError({ code: error.error.code, message: '文件连接已断开，请确认目录是否已创建后再试' })
     }
+    if (get().details[profileId]?.requestId !== detail.requestId) return
+    const parentPath = path.substring(0, path.lastIndexOf('/')) || '/'
+    await get().listFiles(profileId, parentPath)
   },
 
   createFile: async (profileId: string, filePath: string) => {

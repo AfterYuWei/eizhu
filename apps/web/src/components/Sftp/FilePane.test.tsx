@@ -5,10 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { SftpEntry } from '@/types/sftp'
 import { createSftpStore, type SftpStoreApi } from '@/store/sftp'
 import { setWorkspaceGeneration } from '@/lib/workspaceScope'
+import * as platform from '@/lib/platform'
+import * as clipboard from '@/lib/clipboard'
 import { SftpStoreContext } from './storeContext'
 import { FilePane } from './FilePane'
 
-const { api } = vi.hoisted(() => ({ api: { createSession: vi.fn(), list: vi.fn(), closeSession: vi.fn(), getSession: vi.fn(), tree: vi.fn() } }))
+const { api } = vi.hoisted(() => ({ api: { createSession: vi.fn(), list: vi.fn(), closeSession: vi.fn(), getSession: vi.fn(), tree: vi.fn(), transfer: vi.fn() } }))
 vi.mock('@/api/sftp', () => ({ sftpApi: api }))
 
 function deferred<T>() {
@@ -35,6 +37,97 @@ afterEach(async () => {
   await store.getState().dispose()
   host.remove()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+it('Windows 本机盘符能双击进入和返回，路径栏和复制使用原生格式', async () => {
+  vi.spyOn(platform, 'getPlatformCapabilities').mockReturnValue({
+    ...platform.getPlatformCapabilities(), platform: 'windows', runtime: 'desktop',
+  })
+  const copy = vi.spyOn(clipboard, 'writeClipboardText').mockResolvedValue(undefined)
+  const tab = store.getState().leftTabs[0]
+  const drive: SftpEntry = { name: 'C:', path: '/C:/', is_dir: true, size: 0, mod_time: '' }
+  const directory: SftpEntry = { name: 'Users', path: '/C:/Users', is_dir: true, size: 0, mod_time: '' }
+  api.list.mockImplementation(async (_session: string, path: string) => ({
+    path, entries: path === '/' ? [drive] : path === '/C:/' ? [directory] : [],
+  }))
+  await act(async () => store.setState({ leftTabs: [{ ...tab, sessionId: 'local', entries: [drive] }] }))
+  expect(host.querySelector('.sftp-crumb')?.textContent).toBe('此电脑')
+  const row = (name: string) => host.querySelector<HTMLElement>('.sftp-cell-name[title="' + name + '"]')!.closest('[role="row"]')!
+  const open = new MouseEvent('dblclick', { bubbles: true })
+  await act(async () => row('C:').dispatchEvent(open))
+  expect(api.list).toHaveBeenLastCalledWith('local', '/C:/', false)
+  expect(host.querySelector('.sftp-crumb')?.textContent).toContain('C:\\')
+  await act(async () => row('Users').dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="复制路径"]')!.click())
+  expect(copy).toHaveBeenCalledWith('C:\\Users')
+  await act(async () => row('..').dispatchEvent(open))
+  expect(api.list).toHaveBeenLastCalledWith('local', '/', false)
+
+  await act(async () => host.querySelector('.sftp-crumb')!.dispatchEvent(open))
+  const input = host.querySelector<HTMLInputElement>('[aria-label="目录路径"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'D:\\文档\\示例')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  expect(api.list).toHaveBeenLastCalledWith('local', '/D:/文档/示例', false)
+  expect([...host.querySelectorAll('button')].some((button) => button.title === 'D:\\文档\\示例')).toBe(true)
+})
+
+it('Windows 客户端的远端 SFTP 标签仍保留服务器路径', async () => {
+  vi.spyOn(platform, 'getPlatformCapabilities').mockReturnValue({
+    ...platform.getPlatformCapabilities(), platform: 'windows', runtime: 'desktop',
+  })
+  const tab = store.getState().leftTabs[0]
+  await act(async () => store.setState({ leftTabs: [{
+    ...tab, server: { ...tab.server, id: 'remote' }, sessionId: 'remote', path: '/srv/data',
+  }] }))
+  await act(async () => host.querySelector('.sftp-crumb')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+  const input = host.querySelector<HTMLInputElement>('[aria-label="目录路径"]')!
+  expect(input.value).toBe('/srv/data')
+})
+
+it('Electron 外部拖入在悬停时允许复制，松手才读取本机路径并上传到命中的目录', async () => {
+  vi.spyOn(platform, 'getPlatformCapabilities').mockReturnValue({
+    ...platform.getPlatformCapabilities(), platform: 'windows', runtime: 'desktop', nativeFilePaths: true,
+  })
+  vi.spyOn(platform, 'isDesktopRuntime').mockReturnValue(true)
+  const pathForFile = vi.fn().mockReturnValue('C:\\Users\\测试\\report.txt')
+  vi.stubGlobal('eizhu', { files: { pathForFile } })
+  const local = store.getState().leftTabs[0]
+  const folder: SftpEntry = { name: 'reports', path: '/srv/reports', is_dir: true, size: 0, mod_time: '' }
+  const remote = { ...local, id: 'remote-tab', server: { ...local.server, id: 'remote', name: '服务器' }, sessionId: 'remote', path: '/srv', entries: [folder] }
+  await act(async () => store.setState({ leftTabs: [{ ...local, sessionId: 'local' }, remote], activeLeftTabId: remote.id }))
+  api.transfer.mockResolvedValue({ tasks: [{ id: 'upload', file_name: 'report.txt', direction: 'upload', status: 'queued', size: 0, transferred: 0, speed: 0, started_at: 0 }] })
+
+  const dataTransfer = { types: ['Files'], items: [{ kind: 'file' }], files: [] as File[], dropEffect: 'none' }
+  const drag = (target: Element, type: string, relatedTarget?: Element) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, relatedTarget })
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+    target.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  const list = host.querySelector('.sftp-list')!
+  const name = host.querySelector('[title="reports"]')!
+  await act(async () => expect(drag(list, 'dragover')).toBe(true))
+  expect(dataTransfer.dropEffect).toBe('copy')
+  expect(list.hasAttribute('data-upload-target')).toBe(true)
+  await act(async () => drag(name, 'dragover'))
+  expect(host.querySelector('.sftp-drop-status')?.textContent).toContain('服务器:/srv/reports')
+  await act(async () => drag(name, 'dragleave', list))
+  expect(host.querySelector('.sftp-drop-status')).not.toBeNull()
+  await act(async () => drag(list, 'dragleave', document.body))
+  expect(host.querySelector('.sftp-drop-status')).toBeNull()
+  expect(pathForFile).not.toHaveBeenCalled()
+
+  dataTransfer.files = [new File(['report'], 'report.txt')]
+  await act(async () => expect(drag(name, 'drop')).toBe(true))
+  expect(api.transfer).toHaveBeenCalledExactlyOnceWith('local', 'remote', ['/C:/Users/测试/report.txt'], '/srv/reports', 'ask', 'preserve', true)
+  expect(store.getState().transfers.map((task) => task.id)).toEqual(['upload'])
+  expect(host.querySelector('.sftp-drop-status')).toBeNull()
+  await act(async () => drag(host.querySelector('.sftp-crumb-row')!, 'dragover'))
+  expect(dataTransfer.dropEffect).toBe('none')
 })
 
 it('连接、首次读取目录和完成状态依次更新，不把等待过程显示为空目录', async () => {

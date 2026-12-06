@@ -11,10 +11,10 @@ import type { Transport } from '../archive/network.ts'
 import { archive, isArchiveOperation } from '@eizhu/contracts'
 import { SshService } from '../ssh/service.ts'
 import { SftpService } from '../sftp/service.ts'
-import { sftp,isSftpOperation } from '@eizhu/contracts'
+import { sftp,isSftpOperation,sftpDownloadToDirectorySchema } from '@eizhu/contracts'
 import type { BinaryPort } from '../ssh/stream.ts'
 import { ssh, isSshOperation } from '@eizhu/contracts'
-import { foundation, fail, sameContext, local, isLocalOperation, offlineWorkspace, account, isAccountOperation } from '@eizhu/contracts'
+import { persistedSettingSchema, fail, sameContext, local, isLocalOperation, offlineWorkspace, account, isAccountOperation } from '@eizhu/contracts'
 import type { RpcRequest, RuntimeContext, WorkspaceIdentity } from '@eizhu/contracts'
 import { validateWorkspace } from '../account/workspace.ts'
 import { AccountService } from '../account/service.ts'
@@ -123,11 +123,16 @@ export class RuntimeService {
       if (operation === 'session.close' || operation === 'session.reconnect')
         return this.agent.changeSession(ssh[operation].input.parse(input).id, operation === 'session.close',
           async () => ssh[operation].output.parse(await this.ssh.execute(operation, input)))
+      if (operation === 'serverDetail.close') {
+        await this.ssh.execute(operation, input)
+        return this.sftp.closeDetailTransfer(ssh[operation].input.parse(input).sessionId)
+      }
       return ssh[operation].output.parse(await this.ssh.execute(operation, input))
     }
     if(isSftpOperation(request.operation))return sftp[request.operation].output.parse(await this.sftp.execute(request.operation,request.input))
     if(request.operation==='sftp.authorizeEditor'){const d=request.input as {sessionId:string;path:string};return this.sftp.authorizeEditor(d.sessionId,d.path)}
     if(request.operation==='sftp.downloadPath')return this.sftp.downloadPath((request.input as {taskId:string}).taskId)
+    if(request.operation==='sftp.downloadToDirectory')return this.sftp.downloadToDirectory(sftpDownloadToDirectorySchema.parse(request.input))
     switch (request.operation) {
       case 'ai.dispatch': {
         const d = z.strictObject({ owner: z.int().positive(), operation: z.string().refine(isAiOperation), input: z.unknown() }).parse(request.input)
@@ -156,7 +161,7 @@ export class RuntimeService {
       case 'settings.read':
         return this.database.call('settings.read')
       case 'settings.write':
-        return this.database.call('settings.write', foundation['settings.write'].input.parse(request.input))
+        return this.database.call('settings.write', persistedSettingSchema.parse(request.input))
       case 'runtime.smoke': {
         const client = new Client()
         client.end()

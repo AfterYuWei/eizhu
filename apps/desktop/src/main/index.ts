@@ -12,9 +12,9 @@ import {
   shell,
   nativeImage,
 } from 'electron'
-import { mkdir, appendFile, writeFile, chmod, open, stat, rename } from 'node:fs/promises'
-import { join, basename, sep,posix } from 'node:path'
-import { nativePath } from '@eizhu/core/sftp/endpoint'
+import { mkdir, appendFile, writeFile, chmod, open, stat, rename, realpath } from 'node:fs/promises'
+import { join, basename, isAbsolute, relative, sep,posix } from 'node:path'
+import { displayPath, nativePath } from '@eizhu/core/sftp/endpoint'
 import { pathToFileURL } from 'node:url'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -31,6 +31,7 @@ import {
   local,
   ssh,
   sftp,
+  SFTP_DOWNLOAD_DIRECTORY_KEY,
   isSftpOperation,
   isSshOperation,
   isLocalOperation,
@@ -87,6 +88,11 @@ mkdirSync(dataRoot, { recursive: true, mode: 0o700 })
 mkdirSync(join(dataRoot, 'chromium'), { recursive: true, mode: 0o700 })
 app.setPath('userData', dataRoot)
 app.setPath('sessionData', join(dataRoot, 'chromium'))
+if (smoke) {
+  const downloads = join(smokeRoot!, 'Downloads')
+  mkdirSync(downloads, { mode: 0o700 })
+  app.setPath('downloads', downloads)
+}
 app.setName(appName)
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? __EIZHU_APP_ID__ : 'com.yuweinfo.eizhu')
 protocol.registerSchemesAsPrivileged([
@@ -113,6 +119,28 @@ const startedAt = performance.now()
 const editorGrants=new Map<string,Set<string>>()
 const editorBorrowed=new Set<string>()
 const deferredFileCloses=new Set<string>()
+
+function sftpDownloadDirectory() {
+  const custom = settings[SFTP_DOWNLOAD_DIRECTORY_KEY]
+  return { directory: custom ?? app.getPath('downloads'), isDefault: custom === undefined }
+}
+
+async function resolveSftpDownloadDirectory(directory: string, createDefault = false): Promise<string> {
+  let resolved: string
+  try {
+    if (createDefault) await mkdir(directory, { recursive: true })
+    resolved = await realpath(directory)
+    if (!(await stat(resolved)).isDirectory()) throw new Error('Not a directory')
+  } catch {
+    fail('DOWNLOAD_DIRECTORY_UNAVAILABLE', '下载目录无法访问，请在设置 → SFTP 中重新选择目录')
+  }
+  const fromDataRoot = relative(await realpath(dataRoot), resolved)
+  if (!fromDataRoot || (!isAbsolute(fromDataRoot) && fromDataRoot !== '..' && !fromDataRoot.startsWith(`..${sep}`))) {
+    fail('FORBIDDEN', '应用私有数据目录不能用作下载目录')
+  }
+  return resolved
+}
+
 function attachRuntimeEvents(host: RuntimeHost): void {
   host.onEvent = (name, payload) => {
     if (runtime !== host || !healthy) return
@@ -329,6 +357,35 @@ async function execute(window: BrowserWindow, operation: string, input: unknown)
       if(!paths?.has(path)&&!(d.request?.create_new&&[...paths??[]].some(p=>posix.dirname(p)===posix.dirname(path))))fail('FORBIDDEN','文件不属于当前编辑器授权')
     }else if(window!==windows.main)fail('FORBIDDEN','文件会话未授权')
     if(operation==='sftp.closeSession'&&editorGrants.has((value as {id:string}).id)){deferredFileCloses.add((value as {id:string}).id);return}
+    if (operation === 'sftp.getDownloadDirectory') return sftpDownloadDirectory()
+    if (operation === 'sftp.setDownloadDirectory') {
+      const { action } = sftp[operation].input.parse(value)
+      let directory: string | null = null
+      if (action === 'choose') {
+        const picked = await dialog.showOpenDialog(window, {
+          defaultPath: sftpDownloadDirectory().directory,
+          properties: ['openDirectory', 'createDirectory'],
+        })
+        if (runtime !== host || !healthy || accountChanging) fail('WORKSPACE_CHANGED', '运行实例已变化')
+        if (picked.canceled || !picked.filePaths[0]) return sftpDownloadDirectory()
+        directory = await resolveSftpDownloadDirectory(picked.filePaths[0])
+      }
+      if (runtime !== host || !healthy || accountChanging) fail('WORKSPACE_CHANGED', '运行实例已变化')
+      await host.call('settings.write', { key: SFTP_DOWNLOAD_DIRECTORY_KEY, value: directory })
+      if (runtime !== host || !healthy) fail('WORKSPACE_CHANGED', '运行实例已变化')
+      if (directory === null) delete settings[SFTP_DOWNLOAD_DIRECTORY_KEY]
+      else settings[SFTP_DOWNLOAD_DIRECTORY_KEY] = directory
+      return sftpDownloadDirectory()
+    }
+    if (operation === 'sftp.downloadToLocal') {
+      const selection = sftp[operation].input.parse(value)
+      const { directory, isDefault } = sftpDownloadDirectory()
+      const destDir = displayPath(await resolveSftpDownloadDirectory(directory, isDefault))
+      if (runtime !== host || !healthy || accountChanging) fail('WORKSPACE_CHANGED', '运行实例已变化')
+      const result = await host.call('sftp.downloadToDirectory', { ...selection, destDir })
+      if (runtime !== host || !healthy) fail('WORKSPACE_CHANGED', '运行实例已变化')
+      return sftp[operation].output.parse(result)
+    }
     if(operation==='sftp.exportDownload'){
       const selected=await host.call<{path:string;name:string}>('sftp.downloadPath',value)
       const picked=await dialog.showSaveDialog(window,{defaultPath:basename(selected.name)})

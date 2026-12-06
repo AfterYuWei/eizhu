@@ -8,6 +8,7 @@ import { SocketReader, proxyHandshake } from '@eizhu/core/ssh/network'
 import { measureDesktopLoad } from './load-smoke.ts'
 import { verifyCompletionUi } from './completion-ui-smoke.ts'
 import { verifyPortMapping } from './port-mapping-smoke.ts'
+import type { ServerMetricDetail } from '@eizhu/contracts'
 import type { ConnectionStatePayload } from '@eizhu/contracts/models/sessionMessage'
 
 /** Synthetic loopback peers only. Runs in the actual packaged Electron process tree. */
@@ -25,10 +26,13 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
     sizes: number[] = []
   let loadInProgress = false
   let dropNextFileChannel = false
+  const sidebarDirectory = '/stage3-sidebar'
+  const sidebarFolders = new Set<string>()
+  const folderAttrs = { mode: 0o040700, size: 0, mtime: 1700000000, atime: 1700000000, uid: 0, gid: 0 }
   const fixtureInfo =
     '===HOSTNAME===\nstage3-synthetic\n===OS===\nDebian GNU/Linux\n===OS_ID===\ndebian\n===KERNEL===\n6.1\n===ARCH===\nx86_64\n===CPUS===\n2\n===CPUMHZ===\n2400\n'
   const fixtureMetrics =
-    '===TIME1===\n100\n===TIME2===\n101\n===CPU1===\nT 10 0 0 90 0 0 0 0\nC0 10 0 0 90 0 0 0 0\n===CPU2===\nT 30 0 0 170 0 0 0 0\nC0 30 0 0 170 0 0 0 0\n===NET1===\neth0 1 2\n===NET2===\neth0 101 202\n===STATIC===\nMT 1000\nMU 400\nDU 100\nDT 200\nCM 2400\n===PROCESSES===\nMP\t2\t40\tapp\n===VOLUMES===\n/dev/sda 200 100 100 50% /\n'
+    '===TIME1===\n100\n===TIME2===\n101\n===CPU1===\nT 10 0 0 90 0 0 0 0\nC0 10 0 0 90 0 0 0 0\n===CPU2===\nT 30 0 0 170 0 0 0 0\nC0 30 0 0 170 0 0 0 0\n===NET1===\neth0 1 2\n===NET2===\neth0 101 202\n===STATIC===\nMT 1000\nMU 400\nDU 100\nDT 200\nCM 2400\n===CPU_MODEL===\nAMD Ryzen 7 7840HS\n===PROCESSES===\nMP\t2\t40\tapp\n===VOLUMES===\n/dev/sda 200 100 100 50% /\n'
   const tracked = (socket: net.Socket) => {
     sockets.add(socket)
     socket.on('error', () => undefined)
@@ -96,7 +100,8 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
             else if (tracking && b.toString() === 'cd /tmp/stage3-project\r') stream.write('\x1b]7;file://synthetic/tmp/stage3-project\x07')
             else if (b.toString() === 'terminal-colors-smoke\r') {
               const prompt = '\x1b]133;A\x07user@synthetic$ \x1b]133;B\x07'
-              stream.write('\x1b[2J\x1b[H' + prompt + 'tail -n 3 app.log\r\n\x1b]133;C\x07'
+              const rootPrompt = '\x1b]133;A;eizhuPrivilege=root\x07root@synthetic# \x1b]133;B\x07'
+              stream.write('\x1b[2J\x1b[H' + rootPrompt + 'tail -n 3 app.log\r\n\x1b]133;C\x07'
                 + 'INFO 服务启动\r\nWARN 请求耗时较长\r\nERROR 数据库连接失败\r\n' + prompt + 'echo 中文')
             }
             else if (b.toString() === 'burst') stream.write('B'.repeat(262144) + '\r\nEND_BURST\r\n')
@@ -139,6 +144,7 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
         session.on('sftp', (accept) => {
           const sftp = accept()
           let listed = false
+          let listingPath = ''
           sftp.on('REALPATH', (id: number) =>
             sftp.name(id, [
               {
@@ -151,8 +157,21 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
           sftp.on('OPENDIR', (id: number, path: string) => {
             if (dropNextFileChannel) { dropNextFileChannel = false; sftp.end(); return }
             directories.push(path)
+            listingPath = path
             listed = false
             sftp.handle(id, Buffer.from('directory'))
+          })
+          sftp.on('MKDIR', (id: number, path: string) => {
+            if (!path.startsWith(sidebarDirectory + '/') || sidebarFolders.has(path)) {
+              sftp.status(id, 4)
+              return
+            }
+            sidebarFolders.add(path)
+            sftp.status(id, 0)
+          })
+          sftp.on('LSTAT', (id: number, path: string) => {
+            if (path === sidebarDirectory || sidebarFolders.has(path)) sftp.attrs(id, folderAttrs)
+            else sftp.status(id, 2)
           })
           sftp.on('READDIR', (id: number) => {
             if (listed) {
@@ -160,6 +179,12 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
               return
             }
             listed = true
+            if (listingPath === sidebarDirectory) {
+              sftp.name(id, [...sidebarFolders].map((path) => ({
+                filename: path.slice(sidebarDirectory.length + 1), longname: '', attrs: folderAttrs,
+              })))
+              return
+            }
             sftp.name(id, [
               {
                 filename: "中文 ' space.txt",
@@ -386,8 +411,9 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
     assert.equal(info.hostname, 'stage3-synthetic')
     assert.equal(metrics.cpu, 20)
     for (const kind of ['cpu', 'memory', 'disk', 'network'] as const) {
-      const selected = await call<{ kind: string }>('serverDetail.getMetricDetail', { sessionId: id, kind })
+      const selected = await call<ServerMetricDetail>('serverDetail.getMetricDetail', { sessionId: id, kind })
       assert.equal(selected.kind, kind)
+      if (selected.kind === 'cpu') assert.equal(selected.cpu_model, 'AMD Ryzen 7 7840HS')
     }
     const files = await call<{ entries: Array<{ name: string }> }>('serverDetail.listFiles', {
       sessionId: detail.session_id,
@@ -395,6 +421,25 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
       showHidden: false,
     })
     assert.equal(files.entries[0].name, "中文 ' space.txt")
+    const folder = '新建 文件夹'
+    const folderPath = `${sidebarDirectory}/${folder}`
+    const createdFolder = await js<{ path: string; is_dir: boolean }>('return window.eizhu.sftp.mkdir(d)', {
+      sessionId: detail.session_id,
+      path: folderPath,
+    })
+    assert.equal(createdFolder.path, folderPath)
+    assert.equal(createdFolder.is_dir, true)
+    const refreshed = await call<{ entries: Array<{ name: string }> }>('serverDetail.listFiles', {
+      sessionId: detail.session_id, path: sidebarDirectory, showHidden: false,
+    })
+    assert.deepEqual(refreshed.entries.map((entry) => entry.name), [folder])
+    const expired = await call<{ session_id: string }>('serverDetail.create', { profileId: direct })
+    await call('serverDetail.close', { sessionId: expired.session_id })
+    const forbiddenPath = `${sidebarDirectory}/invalid`
+    for (const sessionId of [id, expired.session_id])
+      await assert.rejects(call('sftp.mkdir', { sessionId, path: forbiddenPath }))
+    assert.equal(sidebarFolders.has(forbiddenPath), false)
+    step('sidebar-mkdir-passed')
     await call('session.complete', {
       id,
       requestId: 'paths',
@@ -439,7 +484,7 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
       )
     }
     step('all-completion-generators-passed')
-    const completionUi = await verifyCompletionUi(window, runtime, id, root, inputs, () => { dropNextFileChannel = true })
+    const completionUi = await verifyCompletionUi(window, runtime, direct, id, root, inputs, () => { dropNextFileChannel = true })
     step('all-completion-ui-passed')
     const historyCount = (await call<unknown[]>('history.list', { profileId: direct })).length
     await call('history.record', { profileId: direct, command: 'echo 合成历史', cwd: '/tmp' })

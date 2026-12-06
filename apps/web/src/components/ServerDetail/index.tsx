@@ -1,13 +1,16 @@
 import { Loading,LoadingBar } from '@/components/ui/loading'
 import { useEffect,useRef,useState } from 'react'
+import { toast } from 'sonner'
 import {
 File,Folder,AlertCircle,
 FilePlus,FolderPlus,RefreshCw,Pencil,Trash2,Copy,Eye,EyeOff,
-FolderOpen,FileEdit,Inbox,Crosshair
+FolderOpen,FileEdit,Inbox,Crosshair,Download
 } from 'lucide-react'
 import { useSessionStore } from '@/store/session'
 import { useSidebarDetailStore } from '@/store/sidebarDetail'
 import { useServerDetailStore } from '@/store/serverDetail'
+import { useWorkspaceViewStore } from '@/store/workspaceView'
+import { parentPath } from '@/store/sftp'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { isDesktopRuntime } from '@/lib/platform'
@@ -16,6 +19,7 @@ import { SftpContextMenu,type MenuItem } from '@/components/Sftp/SftpContextMenu
 import { InputDialog,validateSftpName } from '@/components/Sftp/InputDialog'
 import { DeleteConfirmDialog } from '@/components/Sftp/DeleteConfirmDialog'
 import { writeClipboardText } from '@/lib/clipboard'
+import { externalFileDropHandlers } from '@/lib/externalFileDrop'
 import type { FileTreeNode } from '@/store/serverDetail'
 import type { SftpEntry } from '@/types/sftp'
 
@@ -47,6 +51,8 @@ export function ServerDetail({
   } = useServerDetailStore()
   const tab = tabs.find((t) => t.id === tabId)
   const serverDetail = getStatus(profileId)
+  const sftpStore = useWorkspaceViewStore((state) => state.sftpStore)
+  const openSftp = useWorkspaceViewStore((state) => state.openSftp)
   const bodyRef = useRef<HTMLDivElement>(null)
   const detail = getDetail(tabId)
   const reconnectAttempt = useRef(0)
@@ -84,9 +90,46 @@ export function ServerDetail({
   const [ctx, setCtx] = useState<{ x: number; y: number; entry: FileTreeNode | null } | null>(null)
   // Dialog states
   const [newFileDialog, setNewFileDialog] = useState(false)
-  const [newFolderDialog, setNewFolderDialog] = useState(false)
+  const [newFolderPath, setNewFolderPath] = useState<string | null>(null)
   const [renameDialog, setRenameDialog] = useState<{ path: string; currentName: string } | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<{ entries: FileTreeNode[] } | null>(null)
+  const [uploadDirectory, setUploadDirectory] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!active || !sftpStore) return
+    return sftpStore.subscribe((state, previous) => {
+      if (state.transfers === previous.transfers) return
+      const oldStatuses = new Map(previous.transfers.map((task) => [task.id, task.status]))
+      const changes = state.transfers.filter((task) => task.target_profile === profileId && task.direction === 'upload'
+        && oldStatuses.has(task.id) && oldStatuses.get(task.id) !== task.status)
+      if (changes.some((task) => task.status === 'completed')) {
+        const detail = useServerDetailStore.getState().getStatus(profileId)
+        if (!detail.loading) void refresh(profileId)
+      }
+      for (const task of changes) {
+        const action = { label: '查看队列', onClick: () => void openSftp() }
+        if (task.status === 'failed') toast.error(task.error_message || '上传失败', { action })
+        else if (task.conflict_count && (task.status === 'paused' || task.status === 'recoverable')) {
+          toast.warning('上传遇到同名项，请在队列中处理', { action })
+        }
+      }
+    })
+  }, [active, openSftp, profileId, refresh, sftpStore])
+
+  const desktopDrop = externalFileDropHandlers(
+    (element) => {
+      const detail = useServerDetailStore.getState().getStatus(profileId)
+      if (!active || !detail.sessionId || detail.status !== 'connected' || detail.loading || detail.error) return null
+      const destDir = element.closest('[data-sftp-directory]')?.getAttribute('data-sftp-directory') ?? detail.currentPath
+      return { sessionId: detail.sessionId, destDir }
+    },
+    (target) => setUploadDirectory(target?.destDir ?? null),
+    async (paths, target) => {
+      const queue = useWorkspaceViewStore.getState().getSftpStore()
+      const tasks = await queue.getState().importExternalPaths(paths, target)
+      if (tasks.length) toast.success('已加入上传队列', { action: { label: '查看队列', onClick: () => void openSftp() } })
+    },
+  )
 
   // Restore scroll position on mount / when becoming visible again.
   useEffect(() => {
@@ -176,9 +219,23 @@ export function ServerDetail({
       icon: <FileEdit size={13} />,
       onClick: () => useServerDetailStore.getState().openEditor(profileId, node.path),
     }] : []),
+    ...(isDesktopRuntime() && serverDetail.status === 'connected' && serverDetail.sessionId ? [{
+      id: 'download',
+      label: '下载到本机',
+      icon: <Download size={13} />,
+      onClick: async () => {
+        const detail = useServerDetailStore.getState().getStatus(profileId)
+        if (!active || detail.status !== 'connected' || !detail.sessionId) return
+        const paths = detail.selected.has(node.path) ? getSelectedNodes(profileId).map((item) => item.path) : [node.path]
+        const queue = useWorkspaceViewStore.getState().getSftpStore()
+        if (await queue.getState().downloadToLocal(detail.sessionId, paths)) {
+          toast.success('已加入下载队列', { action: { label: '查看队列', onClick: () => void openSftp() } })
+        }
+      },
+    }] : []),
     { id: 'd1', label: '', divider: true },
     { id: 'newFile', label: '新建文件', icon: <FilePlus size={13} />, onClick: () => setNewFileDialog(true) },
-    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderDialog(true) },
+    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderPath(getCurrentPath()) },
     { id: 'd2', label: '', divider: true },
     { id: 'rename', label: '重命名', icon: <Pencil size={13} />, onClick: () => setRenameDialog({ path: node.path, currentName: node.name }) },
     { id: 'copy', label: '复制路径', icon: <Copy size={13} />, onClick: () => void writeClipboardText(node.path) },
@@ -189,7 +246,7 @@ export function ServerDetail({
   // Context menu items for blank area
   const blankMenuItems = (): MenuItem[] => [
     { id: 'newFile', label: '新建文件', icon: <FilePlus size={13} />, onClick: () => setNewFileDialog(true) },
-    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderDialog(true) },
+    { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderPath(getCurrentPath()) },
     { id: 'd1', label: '', divider: true },
     { id: 'refresh', label: '刷新', icon: <RefreshCw size={13} />, onClick: () => refresh(profileId) },
   ]
@@ -202,8 +259,8 @@ export function ServerDetail({
   }
 
   const handleCreateFolder = async (name: string) => {
-    const currentPath = getCurrentPath()
-    const folderPath = currentPath === '/' ? `/${name}` : `${currentPath}/${name}`
+    if (newFolderPath === null) return
+    const folderPath = newFolderPath === '/' ? `/${name}` : `${newFolderPath}/${name}`
     await mkdir(profileId, folderPath)
   }
 
@@ -248,6 +305,8 @@ export function ServerDetail({
       <div
         key={node.path}
         className={`sdetail-file-row ${isSelected ? 'selected' : ''}`}
+        data-sftp-directory={node.isDir ? node.path : undefined}
+        data-upload-target={active && node.isDir && uploadDirectory === node.path || undefined}
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         onContextMenu={(e) => {
@@ -281,7 +340,7 @@ export function ServerDetail({
   const hasError = !isConnecting && serverDetail.error
 
   return (
-    <div className="flex flex-col h-full sdetail-pane" aria-hidden={!active}>
+    <div className="relative flex flex-col h-full sdetail-pane" aria-hidden={!active}>
       {/* Header — server identity */}
       <div className="sdetail-hdr">
         <div className="sdetail-hdr-info">
@@ -369,6 +428,8 @@ export function ServerDetail({
       {/* File browser list — fills remaining space, scrolls independently */}
       <div
         className="sdetail-file-area"
+        {...desktopDrop}
+        data-upload-target={active && isConnected && !serverDetail.loading && uploadDirectory === serverDetail.currentPath || undefined}
         aria-busy={isConnecting || serverDetail.loading}
         ref={bodyRef}
         onScroll={handleScroll}
@@ -404,6 +465,8 @@ export function ServerDetail({
               {serverDetail.currentPath !== '/' && serverDetail.currentPath !== '' && (
                 <div
                   className="sdetail-file-row"
+                  data-sftp-directory={parentPath(serverDetail.currentPath)}
+                  data-upload-target={active && uploadDirectory === parentPath(serverDetail.currentPath) || undefined}
                   style={{ cursor: 'pointer' }}
                   onDoubleClick={(e) => {
                     e.stopPropagation()
@@ -435,6 +498,13 @@ export function ServerDetail({
         </div>
       </div>
 
+      {active && isConnected && !serverDetail.loading && uploadDirectory && (
+        <div className="sftp-drop-status" role="status">
+          <span className="sftp-drop-status-action"><Copy size={14} />上传到</span>
+          <strong title={uploadDirectory}>{uploadDirectory}</strong>
+        </div>
+      )}
+
       {!isDesktopRuntime() && <EditorDialog />}
 
       {/* Context Menu */}
@@ -460,8 +530,8 @@ export function ServerDetail({
       />
 
       <InputDialog
-        open={newFolderDialog}
-        onOpenChange={setNewFolderDialog}
+        open={newFolderPath !== null}
+        onOpenChange={(open) => !open && setNewFolderPath(null)}
         title="新建文件夹"
         label="文件夹名称"
         placeholder="请输入文件夹名称"

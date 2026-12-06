@@ -9,6 +9,7 @@ import type { RuntimeHost } from './runtime-host.ts'
 export async function verifyCompletionUi(
   window: BrowserWindow,
   runtime: RuntimeHost,
+  profileId: string,
   sessionId: string,
   root: string,
   receivedInputs: string[],
@@ -33,25 +34,22 @@ export async function verifyCompletionUi(
     const loaded = once(window.webContents, 'did-finish-load')
     window.webContents.reload()
     await loaded
-    await wait(
-      () =>
-        js<boolean>(
-          `return [...document.querySelectorAll('.srv')].some(row=>row.title.startsWith('阶段 3 合成服务 ·'))`,
-        ),
-      'fixture profile loaded',
-    )
     await js('window.__stage3=d', snapshot)
     // Reload replaces the original subscriber; retain its synthetic evidence and restore live delivery.
     await js(
       `return window.eizhu.session.subscribe({id:d},async message=>{const s=window.__stage3;s.messages.push(message);if(message.type==='output')s.output+=message.data;if(message.type==='connection_state')s.states.push(message.payload)})`,
       sessionId,
     )
-    await js(
-      `const row=[...document.querySelectorAll('.srv')].find(row=>row.title.startsWith('阶段 3 合成服务 ·'));row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`,
+    await wait(
+      () => js<boolean>(
+        `const row=document.querySelector('[data-profile-id="'+CSS.escape(d)+'"]');if(!row)return false;row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));return true`,
+        profileId,
+      ),
+      'fixture profile loaded and opened',
     )
     await wait(async () => {
-      const sessions = await runtime.call<Array<{ id: string; status: string }>>('session.list')
-      const session = sessions.find((s) => !previousIds.has(s.id) && s.status === 'connected')
+      const sessions = await runtime.call<Array<{ id: string; profile_id: string; status: string }>>('session.list')
+      const session = sessions.find((s) => s.profile_id === profileId && !previousIds.has(s.id) && s.status === 'connected')
       uiSession = session?.id
       return Boolean(session)
     }, 'UI SSH session connected')
@@ -243,16 +241,16 @@ export async function verifyCompletionUi(
     )
     // Verify the production hook, settings UI and persistence together over the same SSH port.
     await runtime.call('session.input', { id: uiSession, data: 'terminal-colors-smoke\r' })
-    await wait(() => js<boolean>(`return document.querySelectorAll('.xterm-decoration').length===0`), 'terminal has no command strips')
+    await wait(() => js<boolean>(`return document.querySelectorAll('.xterm-decoration').length===2&&document.querySelectorAll('.eizhu-command-marker').length===0`), 'only shell prompts decorated by default')
     await capture('terminal-highlighting-shell.png')
     await js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'y',ctrlKey:true,shiftKey:true,bubbles:true}))`)
     await wait(() => js<boolean>(`return [...document.querySelectorAll('[role="tab"]')].some(tab=>tab.textContent==='终端')`), 'terminal settings available')
     await js(`const tab=[...document.querySelectorAll('[role="tab"]')].find(tab=>tab.textContent==='终端');tab.focus();tab.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`)
     await wait(() => js<boolean>(`return !document.querySelector('#settings-terminal-command-marker')&&document.querySelector('#settings-terminal-log-highlight')?.getAttribute('aria-checked')==='false'`), 'command strip setting removed and log default preserved')
     await js(`document.querySelector('#settings-terminal-log-highlight').click()`)
-    await wait(() => js<boolean>(`return document.querySelectorAll('.xterm-decoration').length===3&&document.querySelectorAll('.eizhu-command-marker').length===0`), 'log levels decorated without command strips')
+    await wait(() => js<boolean>(`return document.querySelectorAll('.xterm-decoration').length===5&&document.querySelectorAll('.eizhu-command-marker').length===0`), 'log levels decorated alongside shell prompts')
     await js(`document.querySelector('#settings-terminal-log-highlight').click()`)
-    await wait(() => js<boolean>(`return document.querySelectorAll('.xterm-decoration').length===0`), 'original colors restored')
+    await wait(() => js<boolean>(`return document.querySelectorAll('.xterm-decoration').length===2`), 'shell prompts stay highlighted with log highlighting off')
     await wait(async () => {
       const values = await runtime.call<Record<string, string>>('settings.read')
       const state = JSON.parse(values['eizhu-settings']).state
@@ -260,7 +258,7 @@ export async function verifyCompletionUi(
     }, 'highlight preferences persisted')
     await capture('terminal-highlighting-settings.png')
     await js(`document.querySelector('.settings-page-back').click()`)
-    await wait(() => js<boolean>(`return !document.querySelector('.settings-page')&&document.querySelectorAll('.xterm-decoration').length===0`), 'terminal retained without command strips after settings')
+    await wait(() => js<boolean>(`return !document.querySelector('.settings-page')&&document.querySelectorAll('.xterm-decoration').length===2`), 'shell prompt highlighting retained after settings')
     // Use the actual menu and xterm input path; direct session.input bypasses its readiness guard.
     for (let attempt = 0; attempt < 2; attempt++) {
       await js(`document.querySelector('button[aria-label="更多操作"]').dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerType:'mouse',bubbles:true}))`)

@@ -19,14 +19,16 @@ export function shellSetupCommand(output: string): string | undefined {
     hook = [
       String.raw` __eizhu_osc7(){ local s=$?;printf "\033]7;file://%s\007\033]1337;eizhuPrompt\007" "$(pwd -P 2>/dev/null)";`,
       // PS0 is a pre-execution prompt in Bash 4.4+. Older Bash keeps CWD tracking only.
-      String.raw`if (( BASH_VERSINFO[0]>4 || (BASH_VERSINFO[0]==4 && BASH_VERSINFO[1]>=4) ));then case "$PS1" in *'\[\e]133;A\a\]'*) ;; *) PS1='\[\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]';;esac;case "$PS2" in *'\[\e]133;A;k=s\a\]'*) ;; *) PS2='\[\e]133;A;k=s\a\]'"$PS2"'\[\e]133;B\a\]';;esac;fi;return "$s";};`,
+      String.raw`if (( BASH_VERSINFO[0]>4 || (BASH_VERSINFO[0]==4 && BASH_VERSINFO[1]>=4) ));then local a='\[\e]133;A\a\]';if (( EUID==0 ));then a='\[\e]133;A;eizhuPrivilege=root\a\]';fi;`,
+      String.raw`case "$PS1" in *"$a"*) ;; *) PS1="$a$PS1"'\[\e]133;B\a\]';;esac;case "$PS2" in *'\[\e]133;A;k=s\a\]'*) ;; *) PS2='\[\e]133;A;k=s\a\]'"$PS2"'\[\e]133;B\a\]';;esac;fi;return "$s";};`,
       // Keep arrays intact. A newline also preserves scalar hooks ending in ;, & or a comment.
       String.raw`case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in 'declare -a'*) case " ${'${PROMPT_COMMAND[*]}'} " in *' __eizhu_osc7 '*) ;; *) PROMPT_COMMAND+=(__eizhu_osc7);;esac;; *) case ";${'${PROMPT_COMMAND-}'};" in *';__eizhu_osc7;'*|*$'\n__eizhu_osc7;'*) ;; *) PROMPT_COMMAND="${'${PROMPT_COMMAND-}'}"$'\n__eizhu_osc7';;esac;;esac;`,
       String.raw`if (( BASH_VERSINFO[0]>4 || (BASH_VERSINFO[0]==4 && BASH_VERSINFO[1]>=4) ));then case "${'${PS0-}'}" in *'\e]133;C\a'*) ;; *) PS0='\e]133;C\a'"${'${PS0-}'}";;esac;fi;__eizhu_osc7`,
     ].join('')
   } else if (name === 'zsh') {
     hook = [
-      String.raw` __eizhu_osc7(){ local s=$?;printf "\033]7;file://%s\007\033]1337;eizhuPrompt\007" "$(pwd -P 2>/dev/null)";local a=$'%{\e]133;A\a%}' b=$'%{\e]133;B\a%}' c=$'%{\e]133;A;k=s\a%}';[[ "$PS1" == *"$a"* ]] || PS1="$a$PS1$b";[[ "$PS2" == *"$c"* ]] || PS2="$c$PS2$b";return "$s";};`,
+      String.raw` __eizhu_osc7(){ local s=$?;printf "\033]7;file://%s\007\033]1337;eizhuPrompt\007" "$(pwd -P 2>/dev/null)";local a=$'%{\e]133;A\a%}' b=$'%{\e]133;B\a%}' c=$'%{\e]133;A;k=s\a%}';`,
+      String.raw`if (( EUID==0 ));then a=$'%{\e]133;A;eizhuPrivilege=root\a%}';fi;[[ "$PS1" == *"$a"* ]] || PS1="$a$PS1$b";[[ "$PS2" == *"$c"* ]] || PS2="$c$PS2$b";return "$s";};`,
       String.raw`__eizhu_preexec(){ printf '\033]133;C\007';};autoload -Uz add-zsh-hook;add-zsh-hook -d precmd __eizhu_osc7 2>/dev/null;add-zsh-hook -d preexec __eizhu_preexec 2>/dev/null;add-zsh-hook precmd __eizhu_osc7;add-zsh-hook preexec __eizhu_preexec;__eizhu_osc7`,
     ].join('')
   } else if (name === 'fish') {
@@ -34,7 +36,9 @@ export function shellSetupCommand(output: string): string | undefined {
       String.raw` function __eizhu_osc7 --on-variable PWD --on-event fish_prompt;printf '\033]7;file://%s\007' (pwd -P 2>/dev/null);end;`,
       String.raw`function __eizhu_prompt_ready --on-event fish_prompt;printf '\033]1337;eizhuPrompt\007';end;`,
       String.raw`if not functions -q __eizhu_original_fish_prompt;if functions -c fish_prompt __eizhu_original_fish_prompt;function fish_prompt;__eizhu_original_fish_prompt;printf '\033]133;B\007';end;end;end;`,
-      String.raw`if functions -q __eizhu_original_fish_prompt;function __eizhu_prompt_start --on-event fish_prompt;printf '\033]133;A\007';end;function __eizhu_preexec --on-event fish_preexec;printf '\033]133;C\007';end;end;__eizhu_osc7`,
+      String.raw`if functions -q __eizhu_original_fish_prompt;set -l __eizhu_prompt_uid (command id -u 2>/dev/null);`,
+      String.raw`function __eizhu_prompt_start --on-event fish_prompt --inherit-variable __eizhu_prompt_uid;if test "$__eizhu_prompt_uid" = 0;printf '\033]133;A;eizhuPrivilege=root\007';else;printf '\033]133;A\007';end;end;`,
+      String.raw`function __eizhu_preexec --on-event fish_preexec;printf '\033]133;C\007';end;end;__eizhu_osc7`,
     ].join('')
   } else if (name === 'sh') {
     hook = String.raw` __eizhu_osc7(){ printf '\033]7;file://%s\007\033]1337;eizhuPrompt\007' "$(pwd -P 2>/dev/null)";};PS1='$(__eizhu_osc7)'"$PS1";__eizhu_osc7`

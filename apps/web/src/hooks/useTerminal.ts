@@ -1,5 +1,5 @@
 import { useEffect,useRef,useCallback } from 'react';
-import { Terminal,type IBufferRange } from '@xterm/xterm';
+import { Terminal,type IBufferRange,type IMarker } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -41,6 +41,7 @@ export function useTerminal(options: UseTerminalOptions) {
     const { containerRef, fontSize = 14, fontFamily, fontFamilyCN, terminalTheme = 'default', logHighlight = false, onData, onFontSizeChange, onResize } = options;
     const terminalRef = useRef<Terminal | null>(null);
     const fitAddonRef = useRef<FitAddon | null>(null);
+    const fontScrollAnchorRef = useRef<{ marker: IMarker; viewportY: number; frame: number } | null>(null);
     const highlightingRef = useRef<TerminalHighlighting | null>(null);
     const onDataRef = useRef(onData);
     const onFontSizeChangeRef = useRef(onFontSizeChange);
@@ -318,16 +319,16 @@ export function useTerminal(options: UseTerminalOptions) {
             terminalElement?.addEventListener('mouseup', handleMouseUp);
             terminalElement?.addEventListener('contextmenu', handleContextMenu, true);
         }
-        // Ctrl+滚轮缩放终端字体
+        // 在捕获阶段接管 Ctrl+滚轮，赶在 xterm 的滚动和鼠标上报之前。
         const handleWheel = (event: WheelEvent) => {
             if (!event.ctrlKey)
                 return;
             event.preventDefault();
-            event.stopPropagation();
-            const delta = event.deltaY > 0 ? -1 : 1; // 向下滚动变小，向上滚动变大
-            onFontSizeChangeRef.current?.(delta);
+            event.stopImmediatePropagation();
+            if (event.deltaY !== 0)
+                onFontSizeChangeRef.current?.(event.deltaY > 0 ? -1 : 1);
         };
-        terminalElement?.addEventListener('wheel', handleWheel, { passive: false });
+        terminalElement?.addEventListener('wheel', handleWheel, { capture: true, passive: false });
         // Debounce window resize: dragging the window edge fires dozens of
         // events per second; only the final size matters. onResize is forwarded
         // via terminal.onResize above, so fit() alone is enough here.
@@ -348,7 +349,13 @@ export function useTerminal(options: UseTerminalOptions) {
             terminalElement?.removeEventListener('mousedown', handleMouseDown, true);
             terminalElement?.removeEventListener('mouseup', handleMouseUp);
             terminalElement?.removeEventListener('contextmenu', handleContextMenu, true);
-            terminalElement?.removeEventListener('wheel', handleWheel);
+            terminalElement?.removeEventListener('wheel', handleWheel, true);
+            const anchor = fontScrollAnchorRef.current;
+            if (anchor) {
+                window.cancelAnimationFrame(anchor.frame);
+                anchor.marker.dispose();
+                fontScrollAnchorRef.current = null;
+            }
             terminal.dispose();
             highlightingRef.current = null;
             terminalRef.current = null;
@@ -364,9 +371,40 @@ export function useTerminal(options: UseTerminalOptions) {
         if (!terminal)
             return;
         const family = buildFontFamily();
-        terminal.options.fontSize = fontSize;
-        terminal.options.fontFamily = family;
-        fitAddonRef.current?.fit();
+        const updateFontAndFit = (updateFont: () => void) => {
+            const buffer = terminal.buffer.active;
+            const pending = fontScrollAnchorRef.current;
+            if (pending)
+                window.cancelAnimationFrame(pending.frame);
+            // 用标记跟踪首个可见行，字体变化导致换行时也能找到原位置。
+            const viewingHistory = buffer.type === 'normal' && buffer.viewportY < buffer.baseY;
+            const keepPending = pending && !pending.marker.isDisposed && buffer.type === 'normal' && pending.viewportY === buffer.viewportY;
+            const marker = keepPending ? pending.marker : viewingHistory
+                ? terminal.registerMarker(buffer.viewportY - buffer.baseY - buffer.cursorY) : null;
+            if (pending && !keepPending)
+                pending.marker.dispose();
+            fontScrollAnchorRef.current = null;
+            updateFont();
+            fitAddonRef.current?.fit();
+            if (!marker)
+                return;
+            const viewportY = buffer.viewportY;
+            // 等滚动条同步新行高。期间若用户滚动过，保留用户选中的位置。
+            const frame = window.requestAnimationFrame(() => {
+                fontScrollAnchorRef.current = null;
+                if (!marker.isDisposed && terminal.buffer.active === buffer && buffer.viewportY === viewportY) {
+                    // xterm 按滚动条的像素偏移计算相对位移。先同步到顶部，再定位标记行。
+                    terminal.scrollLines(-buffer.length);
+                    terminal.scrollToLine(marker.line);
+                }
+                marker.dispose();
+            });
+            fontScrollAnchorRef.current = { marker, viewportY, frame };
+        };
+        updateFontAndFit(() => {
+            terminal.options.fontSize = fontSize;
+            terminal.options.fontFamily = family;
+        });
         // 字体变化后通知父组件新的终端尺寸
         onResizeRef.current?.(terminal.cols, terminal.rows);
         let cancelled = false;
@@ -376,10 +414,11 @@ export function useTerminal(options: UseTerminalOptions) {
             // fit() reuses cached character metrics, and xterm ignores unchanged
             // options. Equivalent CSS whitespace forces a public-API remeasure
             // without changing the user's font size or resizing the buffer first.
-            terminal.options.fontFamily = `${family} `;
-            terminal.options.fontFamily = family;
-            terminal.clearTextureAtlas();
-            fitAddonRef.current?.fit();
+            updateFontAndFit(() => {
+                terminal.options.fontFamily = `${family} `;
+                terminal.options.fontFamily = family;
+                terminal.clearTextureAtlas();
+            });
             terminal.refresh(0, terminal.rows - 1);
             onResizeRef.current?.(terminal.cols, terminal.rows);
         };

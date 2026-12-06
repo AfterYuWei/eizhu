@@ -8,19 +8,17 @@ const { windowControls, settings } = vi.hoisted(() => ({
   settings: { sidebarWidth: 300, setSidebarWidth: vi.fn(), theme: 'light', terminalTheme: 'default', systemRevision: 0 },
 }))
 
-vi.mock('@/components/Sidebar', () => ({ Sidebar: ({ visible }: { visible: boolean }) => <div data-sidebar-visible={String(visible)} /> }))
 vi.mock('@/components/Vault/VaultView', () => ({ VaultView: () => <input aria-label="密钥管理状态" /> }))
 vi.mock('@/components/Terminal', () => ({ TerminalView: () => <main>终端工作区</main> }))
 vi.mock('@/hooks/useServerMetrics', () => ({ useServerMetrics: vi.fn(() => ({ summary: null, summaryError: null, inspection: null, inspectionError: null })) }))
 vi.mock('@/components/Terminal/SplitControls', () => ({ TerminalSplitMenu: () => null }))
 vi.mock('@/components/Terminal/TunnelPrompts', () => ({ TunnelPrompts: () => null }))
-vi.mock('@/components/ProfileForm', () => ({ ProfileForm: () => null }))
 vi.mock('./ServerInspector', () => ({ ServerInspector: ({ open }: { open: boolean }) => <div data-inspector-open={String(open)} /> }))
 vi.mock('@/components/CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('@/components/Snippets/SnippetDialog', () => ({ SnippetDialog: () => <div role="dialog" aria-label="片段管理" /> }))
 vi.mock('@/components/Snippets/SnippetQuickPicker', () => ({ SnippetQuickPicker: ({ target, onManage }: { target: { tabId: string } | null; onManage: () => void }) => <div role="dialog" className="snippet-quick-picker" aria-label="快速调用片段" data-target={target?.tabId}><button onClick={onManage}>管理片段</button></div> }))
 vi.mock('@/components/ThemeToggle', () => ({ ThemeToggle: () => null }))
-vi.mock('@/components/SyncIndicator', () => ({ SyncIndicator: () => null }))
+vi.mock('@/components/SyncIndicator', () => ({ SyncIndicator: () => null, ItemSyncBadge: () => null }))
 vi.mock('@/components/ui/sonner', () => ({ Toaster: () => null }))
 vi.mock('@/hooks/useWindowControls', () => ({ useWindowControls: () => windowControls }))
 vi.mock('@/store/settings', () => ({
@@ -74,6 +72,65 @@ afterEach(async () => {
 function sidebar() { return host.querySelector<HTMLElement>('.eizhu-sidebar')! }
 function toggle() { return host.querySelector<HTMLButtonElement>('.shell-top-controls button')! }
 async function render() { await act(async () => root.render(<TooltipProvider><Layout /></TooltipProvider>)) }
+
+async function selectContextMenu(target: Element, label: string) {
+  await act(async () => target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })))
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((entry) => entry.textContent === label)!
+  await act(async () => item.click())
+}
+
+it('子分组右键新建服务器时预选该子分组并提交其 ID，空白区新建时不继承分组', async () => {
+  const createProfile = vi.fn().mockResolvedValue(undefined)
+  useProfileStore.setState({ groups: [
+    { id: 'parent', name: '父分组', icon: '', sort_order: 0, created_at: '' },
+    { id: 'child', name: '子分组', parent_id: 'parent', icon: '', sort_order: 0, created_at: '' },
+  ], createProfile })
+  await render()
+  await selectContextMenu(sidebar().querySelector('.shell-child-groups .grp-label')!, '新建服务器')
+  expect(document.getElementById('profile-group')?.textContent?.trim()).toBe('子分组')
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((entry) => entry.textContent === label)!
+  await act(async () => {
+    const input = document.getElementById('host')!
+    setValue.call(input, '192.0.2.12')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    button('身份认证').click()
+  })
+  await act(async () => {
+    const input = document.getElementById('username')!
+    setValue.call(input, 'deploy')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    button('创建').click()
+  })
+  expect(createProfile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ host: '192.0.2.12', group_id: 'child' }))
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await selectContextMenu(sidebar().querySelector('.sidebar-body')!, '新建服务器')
+  expect(document.getElementById('profile-group')?.textContent).toBe('无分组')
+})
+
+it.each(['2001:db8::12', 'server.example.test'])('服务器右键复制 IP 时写入主机地址并收起其提示 %s', async (address) => {
+  vi.useFakeTimers()
+  useProfileStore.setState({ profiles: [{
+    id: 'p', name: '服务器', host: address, port: 2200, username: 'deploy', auth_type: 'agent',
+    proxy: { type: 'direct' }, tags: [], options: '{}', note: '', sort_order: 0, created_at: '', updated_at: '',
+  }] })
+  await render()
+  const write = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('eizhu', { clipboard: { write } })
+  const row = sidebar().querySelector<HTMLElement>('.srv')!
+  await act(async () => row.focus())
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(address)
+  await selectContextMenu(row, '复制 IP')
+  await act(async () => vi.advanceTimersByTime(500))
+  expect(write).toHaveBeenCalledExactlyOnceWith({ text: address })
+  expect(document.querySelector('[role="menu"]')).toBeNull()
+  expect(document.activeElement).toBe(row)
+  expect(document.querySelector('[role="tooltip"]')).toBeNull()
+  expect(row.hasAttribute('title')).toBe(false)
+  await hover(row, 'pointermove')
+  await act(async () => vi.advanceTimersByTime(300))
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(address)
+})
 
 it('侧栏打开片段管理，快捷键打开独立快选器并固定调用时的终端', async () => {
   await render()

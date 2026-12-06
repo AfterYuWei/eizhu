@@ -35,7 +35,8 @@ it('分组可折叠，服务器单击不连接，双击复用当前连接草稿'
   await act(async () => root.render(<TooltipProvider><Sidebar /></TooltipProvider>))
   expect(host.querySelector('.shell-child-groups .srv')).not.toBeNull()
   const row = host.querySelector<HTMLElement>('.srv')!
-  expect(row.title).toContain('root@example.test:2200')
+  await act(async () => row.focus())
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('root@example.test:2200')
   await act(async () => row.click())
   expect(open).not.toHaveBeenCalled()
   expect(row.classList.contains('active')).toBe(true)

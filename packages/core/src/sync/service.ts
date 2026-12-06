@@ -91,7 +91,9 @@ export class SyncService {
     if (session?.cachedSyncKey) this.key = Buffer.from(session.cachedSyncKey.key, 'hex')
     const state = await this.db<State>('state')
     this.blocked =
-      Boolean(state.lastErrorCode) && !['ACCOUNT_UNAVAILABLE', 'RATE_LIMITED'].includes(state.lastErrorCode)
+      Boolean(state.lastErrorCode) &&
+      !['ACCOUNT_UNAVAILABLE', 'RATE_LIMITED'].includes(state.lastErrorCode) &&
+      !(state.lastErrorCode === 'ACCOUNT_NOT_LOGGED_IN' && session?.tokens)
   }
   start(): void {
     this.started = true
@@ -154,7 +156,8 @@ export class SyncService {
           this.key = Buffer.from(session.cachedSyncKey.key, 'hex')
         }
         const state = await this.db<State>('state')
-        if (['ACCOUNT_NOT_LOGGED_IN', 'ACCOUNT_DISABLED'].includes(state.lastErrorCode)) this.blocked = false
+        if (session?.tokens && ['ACCOUNT_NOT_LOGGED_IN', 'ACCOUNT_DISABLED'].includes(state.lastErrorCode))
+          this.blocked = false
         this.wake()
       })
       .catch(() => undefined)
@@ -406,13 +409,16 @@ export class SyncService {
     this.controller.signal.addEventListener('abort', onClose, { once: true })
     this.watcher = (async () => {
       let backoff = 1000
+      let retryAuthentication = true
+      let rejectedToken: string | undefined
       while (!controller.signal.aborted && this.enabled) {
         try {
-          const { token, expiresAt } = await this.account.syncToken()
+          const { token, expiresAt } = await this.account.syncToken(rejectedToken)
+          rejectedToken = undefined
           const attempt = new AbortController(),
             cancel = () => attempt.abort()
           controller.signal.addEventListener('abort', cancel, { once: true })
-          const expiry = setTimeout(cancel, Math.max(1000, expiresAt - Date.now() - 15000))
+          const expiry = setTimeout(cancel, Math.max(1000, expiresAt - Date.now()))
           expiry.unref()
           const { SseHints } = await import('./sse.ts'),
             parser = new SseHints(() => {
@@ -421,6 +427,15 @@ export class SyncService {
             })
           try {
             await this.stream!(`Bearer ${token}`, attempt.signal, async (bytes) => parser.feed(bytes))
+            retryAuthentication = true
+          } catch (error) {
+            if (controller.signal.aborted || codeOf(error) !== 'ACCOUNT_NOT_LOGGED_IN') throw error
+            // The stream checks only the access token. A rejected stream cannot invalidate the session.
+            if (retryAuthentication) {
+              retryAuthentication = false
+              rejectedToken = token
+              continue
+            }
           } finally {
             clearTimeout(expiry)
             controller.signal.removeEventListener('abort', cancel)

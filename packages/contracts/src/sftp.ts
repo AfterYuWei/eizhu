@@ -17,6 +17,7 @@ const byId = z.strictObject({ id }),
 const at = z.strictObject({ sessionId: id, path })
 const paths = z.array(path).min(1).max(256)
 const resolution = z.enum(['ask', 'overwrite', 'rename', 'skip'])
+const downloadDirectory = z.strictObject({ directory: path, isDefault: z.boolean() })
 export const fileEntrySchema = z.strictObject({
   name: z.string().max(32768),
   path,
@@ -216,6 +217,15 @@ export const sftp = {
     input: z.strictObject({ sessionId: id, paths }),
     output: tasks.extend({ download_url: z.string() }),
   },
+  'sftp.getDownloadDirectory': { input: empty, output: downloadDirectory },
+  'sftp.setDownloadDirectory': {
+    input: z.strictObject({ action: z.enum(['choose', 'reset']) }),
+    output: downloadDirectory,
+  },
+  'sftp.downloadToLocal': {
+    input: z.strictObject({ sessionId: id, localSessionId: id, paths }),
+    output: tasks,
+  },
   'sftp.exportDownload': { input: task, output: z.string().nullable() },
   'sftp.downloadChunk': {
     input: task.extend({ offset: uint, maxBytes: uint.min(1).max(SFTP_TRANSFER_CHUNK_BYTES) }),
@@ -245,6 +255,8 @@ export const sftp = {
     output: z.strictObject({ tasks: z.array(transferTaskSchema).max(32) }),
   },
 } as const
+/** Main supplies the selected system directory to the business process. */
+export const sftpDownloadToDirectorySchema = sftp['sftp.downloadToLocal'].input.extend({ destDir: path })
 export const sftpEventSchema = z.strictObject({
   type: z.enum(['sftp_session_status', 'transfer_progress', 'transfer_complete', 'transfer_failed']),
   workspaceGeneration: z.int(),

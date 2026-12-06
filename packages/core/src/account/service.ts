@@ -75,15 +75,15 @@ export class AccountService {
     if (this.workspace.id !== 'offline') void this.run(() => this.schedule()).catch(() => undefined)
   }
   private async schedule(retryDelay?: number): Promise<void> {
+    if (this.closed || this.loggingOut) return
+    const session = await this.storage.session(this.workspace)
+    if (this.closed || this.loggingOut) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = undefined
-    if (this.closed) return
-    const session = await this.storage.session(this.workspace)
-    if (!session?.tokens || this.closed) return
-    const delay = Math.max(
-      1000,
-      Math.min(2147483647, retryDelay ?? session.tokens.expiresAt - Date.now() - 60_000),
-    )
+    if (!session?.tokens) return
+    const remaining = Math.max(0, session.tokens.expiresAt - Date.now())
+    const lead = Math.min(60_000, Math.floor(remaining / 5))
+    const delay = Math.max(1000, Math.min(2147483647, retryDelay ?? remaining - lead))
     this.timer = setTimeout(() => {
       this.timer = undefined
       void this.run(() => this.refresh()).catch(() => undefined)
@@ -164,7 +164,7 @@ export class AccountService {
   ): Promise<{ value: T; session: AccountSession }> {
     if (this.loggingOut) fail('ACCOUNT_BUSY', '账号正在退出')
     let session = await this.current()
-    if (session.tokens!.expiresAt <= Date.now() + 30_000) session = await this.refreshAfter(session)
+    if (session.tokens!.expiresAt <= Date.now()) session = await this.refreshAfter(session)
     try {
       return {
         value: await this.client.request(
@@ -201,10 +201,16 @@ export class AccountService {
           session,
         }
       } catch (retry) {
-        if (['ACCOUNT_NOT_LOGGED_IN', 'ACCOUNT_DISABLED'].includes(errorCode(retry))) {
+        if (errorCode(retry) === 'ACCOUNT_DISABLED') {
           await this.storage.update(this.workspace, session.tokens!.refreshToken, { tokens: null })
           await this.publish()
         }
+        if (errorCode(retry) === 'ACCOUNT_NOT_LOGGED_IN')
+          throw new DesktopError({
+            code: 'ACCOUNT_UNAVAILABLE',
+            message: '账号服务暂未接受续期后的令牌，本地数据已保留',
+            retryable: true,
+          })
         throw retry
       }
     }
@@ -230,10 +236,11 @@ export class AccountService {
         ).value,
     )
   }
-  syncToken(): Promise<{ token: string; expiresAt: number }> {
+  syncToken(rejectedToken?: string): Promise<{ token: string; expiresAt: number }> {
     return this.run(async () => {
       let session = await this.current()
-      if (session.tokens!.expiresAt <= Date.now() + 30_000) session = await this.refreshAfter(session)
+      if (session.tokens!.expiresAt <= Date.now() || session.tokens!.accessToken === rejectedToken)
+        session = await this.refreshAfter(session)
       return { token: session.tokens!.accessToken, expiresAt: session.tokens!.expiresAt }
     })
   }

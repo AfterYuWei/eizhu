@@ -59,7 +59,8 @@ export function PaneTabs({ pane, onPickServer }: PaneTabsProps) {
         <div className="shell-tab-list" role="tablist" aria-label={pane === 'left' ? '左侧文件连接' : '右侧文件连接'}>
           {tabs.map((tab: SftpTab) => {
             const active = tab.id === activeId
-            const dropTarget = store.dropTarget?.tabId === tab.id && store.dropTarget.kind === 'tab'
+            const hovered = store.dropTarget ?? store.externalHover?.target
+            const dropTarget = hovered?.tabId === tab.id && hovered.kind === 'tab'
             const Icon = resolveServerIcon('server')
             const target = makeTarget(tab)
             return (

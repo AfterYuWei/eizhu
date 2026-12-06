@@ -29,7 +29,7 @@ const summary: ServerMetricsSummary = {
   net_tx: 30720,
 }
 const details = {
-  cpu: { kind: 'cpu', cpu: 12.5, cpu_detail: [10, 15], cpu_mhz: 2400 },
+  cpu: { kind: 'cpu', cpu: 12.5, cpu_detail: [10, 15], cpu_mhz: 2400, cpu_model: 'AMD Ryzen 7 7840HS' },
   memory: {
     kind: 'memory',
     mem_used: 82,
@@ -110,6 +110,7 @@ it('静态底栏只取摘要，各项有图标；悬浮时只展开对应详情�
   expect(api.getMetricDetail).not.toHaveBeenCalled()
   await act(async () => vi.advanceTimersByTime(300))
   expect(api.getMetricDetail).toHaveBeenCalledWith('ssh-one', 'cpu')
+  expect(document.querySelector('.server-status-hover')?.textContent).toContain('型号 AMD Ryzen 7 7840HS')
   expect(document.querySelector('.server-status-hover')?.textContent).toContain('Core 0')
   expect(document.querySelector('.server-status-hover')?.textContent).not.toContain('进程')
   expect(document.querySelector('[role="tablist"]')).toBeNull()

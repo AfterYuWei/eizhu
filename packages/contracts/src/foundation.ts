@@ -29,7 +29,12 @@ export type PlatformCapabilities = z.infer<typeof platformSchema>
 const empty = z.undefined()
 const ready = z.void()
 const text = z.string().max(10 * 1024 * 1024)
-const settings = z.partialRecord(z.enum(['eizhu-settings', 'eizhu-desktop-shell']), z.string().max(64 * 1024))
+export const SFTP_DOWNLOAD_DIRECTORY_KEY = 'eizhu-sftp-download-directory'
+const uiSettingKeys = z.enum(['eizhu-settings', 'eizhu-desktop-shell'])
+const settingKeys = z.enum([...uiSettingKeys.options, SFTP_DOWNLOAD_DIRECTORY_KEY])
+const settingValue = z.string().max(64 * 1024)
+const settings = z.partialRecord(settingKeys, settingValue)
+export const persistedSettingSchema = z.strictObject({ key: settingKeys, value: settingValue.nullable() })
 export const editorOpenSchema = z.strictObject({
   sessionId: z.string().min(1).max(160),
   sessionType: z.enum(['sftp', 'serverDetail']),
@@ -57,13 +62,7 @@ export const foundation = {
   'runtime.restart': { input: empty, output: contextSchema },
   'workspace.status': { input: empty, output: workspaceSchema },
   'settings.write': {
-    input: z.strictObject({
-      key: z.enum(['eizhu-settings', 'eizhu-desktop-shell']),
-      value: z
-        .string()
-        .max(64 * 1024)
-        .nullable(),
-    }),
+    input: persistedSettingSchema.extend({ key: uiSettingKeys }),
     output: ready,
   },
   'window.minimize': { input: empty, output: ready },

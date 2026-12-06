@@ -297,6 +297,11 @@ export interface DomainOperations {
   'sftp.retryTransfer': { input: { taskId: string; restart: boolean }; output: TransferTask }
 
   'sftp.download': { input: { sessionId: string; paths: string[] }; output: SftpDownloadResponse }
+  'sftp.getDownloadDirectory': { input: void; output: { directory: string; isDefault: boolean } }
+  'sftp.setDownloadDirectory': {
+    input: { action: 'choose' | 'reset' }; output: { directory: string; isDefault: boolean }
+  }
+  'sftp.downloadToLocal': { input: { sessionId: string; localSessionId: string; paths: string[] }; output: { tasks: TransferTask[] } }
   'sftp.exportDownload': { input: { taskId: string }; output: string | null }
   'sftp.listTransfers': {
     input: { sessionId: string } | { sessionId: string | undefined; status: string | undefined }
@@ -389,7 +394,9 @@ export const reservedOperations = [
   'sftp.download',
   'sftp.downloadChunk',
   'sftp.downloadClose',
+  'sftp.downloadToLocal',
   'sftp.exportDownload',
+  'sftp.getDownloadDirectory',
   'sftp.getSession',
   'sftp.hostKeyDecide',
   'sftp.list',
@@ -404,6 +411,7 @@ export const reservedOperations = [
   'sftp.resumeTransfer',
   'sftp.resumeUpload',
   'sftp.retryTransfer',
+  'sftp.setDownloadDirectory',
   'sftp.stat',
   'sftp.transfer',
   'sftp.getTransferConflicts',

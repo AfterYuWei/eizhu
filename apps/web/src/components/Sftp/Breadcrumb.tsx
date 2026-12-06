@@ -1,12 +1,15 @@
 import { useEffect,useMemo,useRef,useState } from 'react'
 import { ChevronRight,Home } from 'lucide-react'
+import { toast } from 'sonner'
 import { dropPayloadAttr } from '@/lib/dragRegistry'
+import { parseWindowsFilePath, windowsFilePath, windowsFileRoot } from '@/lib/localFilePath'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import type { SftpDropTarget } from '@/store/sftp'
 
 interface BreadcrumbProps {
   path: string
+  windowsLocal: boolean
   onNavigate: (path: string) => void
   dropTargetPath?: string | null
   /** 构造某段路径的拖放目标（P3 指针拖拽：段按钮渲染 data-drag-payload）。 */
@@ -14,11 +17,14 @@ interface BreadcrumbProps {
 }
 
 /** Split an absolute path into clickable segments. `/a/b/c` → [/, /a, /a/b, /a/b/c]. */
-function segments(path: string): { label: string; path: string }[] {
-  if (path === '/' || path === '') return [{ label: '/', path: '/' }]
-  const parts = path.split('/').filter(Boolean)
-  const segs: { label: string; path: string }[] = [{ label: '/', path: '/' }]
-  let acc = ''
+function segments(path: string, windowsLocal: boolean): { label: string; path: string }[] {
+  const windowsRoot = windowsLocal ? windowsFileRoot(path) : undefined
+  const parts = path.slice(windowsRoot?.length ?? 0).split('/').filter(Boolean)
+  const segs: { label: string; path: string }[] = [{ label: windowsLocal ? '此电脑' : '/', path: '/' }]
+  let acc = windowsRoot ?? ''
+  if (windowsRoot) {
+    segs.push({ label: windowsFilePath(windowsRoot), path: windowsRoot.startsWith('/UNC/') ? windowsRoot : `${windowsRoot}/` })
+  }
   for (const p of parts) {
     acc += '/' + p
     segs.push({ label: p, path: acc })
@@ -53,12 +59,13 @@ function fitSegments(
 
 /** Path navigation breadcrumb with inline path editor. Long paths collapse
  *  their middle segments into a "…" button (click to edit the full path). */
-export function Breadcrumb({ path, onNavigate, dropTargetPath, makeDropTarget }: BreadcrumbProps) {
+export function Breadcrumb({ path, windowsLocal, onNavigate, dropTargetPath, makeDropTarget }: BreadcrumbProps) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(path)
   const crumbRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
-  const segs = useMemo(() => segments(path), [path])
+  const segs = useMemo(() => segments(path, windowsLocal), [path, windowsLocal])
+  const displayedPath = windowsLocal ? windowsFilePath(path) : path
 
   // 跟踪容器宽度，动态计算字符预算
   useEffect(() => {
@@ -80,11 +87,20 @@ export function Breadcrumb({ path, onNavigate, dropTargetPath, makeDropTarget }:
   const commit = () => {
     setEditing(false)
     const trimmed = draft.trim() || '/'
+    if (windowsLocal) {
+      const target = parseWindowsFilePath(trimmed)
+      if (!target) {
+        toast.error('请输入 Windows 绝对路径，例如 C:\\Users')
+        return
+      }
+      onNavigate(target)
+      return
+    }
     onNavigate(trimmed.startsWith('/') ? trimmed : '/' + trimmed)
   }
 
   const openEditor = () => {
-    setDraft(path)
+    setDraft(displayedPath)
     setEditing(true)
   }
 
@@ -93,6 +109,7 @@ export function Breadcrumb({ path, onNavigate, dropTargetPath, makeDropTarget }:
       <div className="sftp-crumb">
         <Input
           className="sftp-crumb-input"
+          aria-label="目录路径"
           autoFocus
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
@@ -100,7 +117,7 @@ export function Breadcrumb({ path, onNavigate, dropTargetPath, makeDropTarget }:
           onKeyDown={(e) => {
             if (e.key === 'Enter') commit()
             if (e.key === 'Escape') {
-              setDraft(path)
+              setDraft(displayedPath)
               setEditing(false)
             }
           }}
@@ -126,7 +143,7 @@ export function Breadcrumb({ path, onNavigate, dropTargetPath, makeDropTarget }:
           size="xs"
           className={`sftp-crumb-seg ${dropTargetPath === root.path ? 'drop-target' : ''}`}
           onClick={() => onNavigate(root.path)}
-          title={root.path}
+          title={root.label}
           data-drag-payload={(() => {
             const target = makeDropTarget(root.path)
             return target ? dropPayloadAttr({ kind: 'sftp', target }) : undefined
@@ -144,7 +161,7 @@ export function Breadcrumb({ path, onNavigate, dropTargetPath, makeDropTarget }:
             size="xs"
             className="sftp-crumb-seg sftp-crumb-ellipsis"
             onClick={openEditor}
-            title={path}
+            title={displayedPath}
             aria-label="展开完整路径"
           >
             …
@@ -160,7 +177,7 @@ export function Breadcrumb({ path, onNavigate, dropTargetPath, makeDropTarget }:
             size="xs"
             className={`sftp-crumb-seg ${dropTargetPath === s.path ? 'drop-target' : ''}`}
             onClick={() => onNavigate(s.path)}
-            title={s.path}
+            title={windowsLocal ? windowsFilePath(s.path) : s.path}
             data-drag-payload={(() => {
               const target = makeDropTarget(s.path)
               return target ? dropPayloadAttr({ kind: 'sftp', target }) : undefined

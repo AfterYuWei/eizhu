@@ -3,13 +3,14 @@ import type { Hash } from 'node:crypto'
 import { posix, join } from 'node:path'
 import { homedir } from 'node:os'
 import { mkdir } from 'node:fs/promises'
-import { fail, failureOf, sftp, SFTP_TRANSFER_CHUNK_BYTES } from '@eizhu/contracts'
+import { DesktopError, fail, failureOf, sftp, sftpDownloadToDirectorySchema, SFTP_TRANSFER_CHUNK_BYTES } from '@eizhu/contracts'
 import type { RuntimeContext } from '@eizhu/contracts'
 import type { SftpSessionInfo } from '@eizhu/contracts/models/api'
 import type { TransferTask, SftpTreeNode, SftpConflictInfo } from '@eizhu/contracts/models/sftp'
 import type { WorkerClient } from '../workers/client.ts'
 import { SshService } from '../ssh/service.ts'
 import { SshConnection } from '../ssh/connection.ts'
+import { withSftp } from '../ssh/completion.ts'
 import { FileEndpoint, cleanPath, displayPath, entry } from './endpoint.ts'
 import type { FileHandle } from './endpoint.ts'
 import { fileHash, readText, writeText, hash } from './editor.ts'
@@ -21,6 +22,7 @@ import type { CopyFile, Checkpoint } from './checkpoint.ts'
 
 interface FileSession {
   borrowed?: boolean
+  detailConnection?: SshConnection
   meta: SftpSessionInfo
   binding?: string
   connection?: SshConnection
@@ -285,6 +287,56 @@ export class SftpService {
       fail('SFTP_NOT_CONNECTED', '文件会话未连接，请先连接服务器')
     return s.endpoint
   }
+  private async transferSession(sessionId: string): Promise<string> {
+    if (this.sessions.has(sessionId)) return sessionId
+    const id = `detail-transfer:${sessionId}`
+    return this.mutate(id, async () => {
+      const detail = this.ssh.detailFileConnection(sessionId)
+      if (!detail) return sessionId
+      const existing = this.sessions.get(id)
+      if (existing?.detailConnection === detail.connection && existing.meta.status === 'connected' && !existing.closing) return id
+      await this.closeSession(id)
+      if (this.closed) fail('RUNTIME_CLOSED', '文件服务已关闭')
+      if (this.sessions.size >= 128) fail('QUEUE_FULL', '文件会话过多')
+      const signal = AbortSignal.any([detail.connection.controller.signal, AbortSignal.timeout(10_000)])
+      const channel = await new Promise<import('ssh2').SFTPWrapper>((resolve, reject) => {
+        const abort = () => reject(new DesktopError({ code: 'SFTP_NOT_CONNECTED', message: '打开 SSH 文件传输通道失败，请重试' }))
+        if (signal.aborted) return abort()
+        signal.addEventListener('abort', abort, { once: true })
+        detail.client.sftp((error, channel) => {
+          signal.removeEventListener('abort', abort)
+          if (signal.aborted) channel?.end()
+          else if (error) reject(error)
+          else resolve(channel)
+        })
+      })
+      let owned = false
+      try {
+        owned = !this.closed && this.ssh.detailFileConnection(sessionId)?.connection === detail.connection
+      } finally {
+        if (!owned) channel.end()
+      }
+      if (!owned) fail('SFTP_NOT_CONNECTED', 'SSH 文件连接已变化，请重试')
+      const session: FileSession = {
+        borrowed: true,
+        detailConnection: detail.connection,
+        binding: detail.binding,
+        meta: { id, profile_id: detail.profileId, status: 'connected', created_at: new Date().toISOString() },
+        endpoint: new FileEndpoint(channel),
+      }
+      this.sessions.set(id, session)
+      channel.once('close', () => {
+        if (this.sessions.get(id) !== session || session.closing) return
+        session.meta.status = 'disconnected'
+        void this.closeSession(id).catch(() => this.sessionEvent(session))
+      })
+      return id
+    })
+  }
+  closeDetailTransfer(sessionId: string): Promise<void> {
+    const id = `detail-transfer:${sessionId}`
+    return this.mutate(id, () => this.closeSession(id))
+  }
   private forProfile(profile: string, binding?: string, sessionId?: string): FileEndpoint {
     if (profile === '__staging__') return this.spoolEndpoint
     const candidates = sessionId
@@ -485,6 +537,8 @@ export class SftpService {
       signal?.throwIfAborted()
       if (skipped.some((path) => row.path.startsWith(path + '/'))) continue
       if (mode === 'archive' && paths.some((p) => row.path !== p && row.path.startsWith(p + '/'))) continue
+      if (target.local && process.platform === 'win32' && (/[\\:*?"<>|]/.test(row.name) || /[ .](?:\/|$)/.test(row.name)))
+        fail('BAD_PATH', '文件或文件夹名称包含 Windows 不支持的字符')
       let dest = posix.join(destDir, row.name + (mode === 'archive' && row.dir ? '.tar.gz' : ''))
       for (const [from, to] of renamed)
         if (row.path.startsWith(from + '/')) dest = posix.join(to, posix.relative(from, row.path))
@@ -989,23 +1043,46 @@ export class SftpService {
         return this.mutate(this.getSession((d as { sessionId: string }).sessionId).meta.profile_id, () =>
           this.move(sftp[operation].input.parse(d)),
         )
+      case 'sftp.mkdir': {
+        const { sessionId } = d as { sessionId: string }
+        const detail = this.ssh.detailFileConnection(sessionId)
+        if (detail) {
+          return this.mutate(detail.profileId, () => {
+            const checkConnection = () => {
+              if (this.closed || this.ssh.detailFileConnection(sessionId)?.connection !== detail.connection || detail.connection.controller.signal.aborted)
+                fail('SFTP_NOT_CONNECTED', '文件连接已断开，请稍后重试')
+            }
+            checkConnection()
+            return withSftp(detail.client, detail.connection.controller.signal, async (channel) => {
+              checkConnection()
+              return this.files(operation, d, new FileEndpoint(channel))
+            })
+          })
+        }
+        const session = this.getSession(sessionId)
+        if (session.borrowed) fail('NOT_FOUND', '文件会话已关闭，请重新连接')
+        return this.mutate(session.meta.profile_id, () => this.files(operation, d))
+      }
       case 'sftp.exportDownload':
+      case 'sftp.getDownloadDirectory':
+      case 'sftp.setDownloadDirectory':
+      case 'sftp.downloadToLocal':
       case 'sftp.startDrag':
         return fail('FORBIDDEN', '系统文件操作需要主进程授权')
       default:
-        return ['sftp.writeFile', 'sftp.mkdir', 'sftp.rename', 'sftp.delete'].includes(operation)
+        return ['sftp.writeFile', 'sftp.rename', 'sftp.delete'].includes(operation)
           ? this.mutate(this.getSession((d as { sessionId: string }).sessionId).meta.profile_id, () =>
               this.files(operation, d),
             )
           : this.files(operation, d)
     }
   }
-  private async files(operation: keyof typeof sftp, raw: unknown) {
+  private async files(operation: keyof typeof sftp, raw: unknown, detailEndpoint?: FileEndpoint) {
     if (this.queries >= 16) fail('QUEUE_FULL', '文件操作过多，请稍后重试')
     this.queries++
     try {
       const d = raw as { sessionId: string; path: string },
-        endpoint = this.endpoint(d.sessionId),
+        endpoint = detailEndpoint ?? this.endpoint(d.sessionId),
         path = d.path ? cleanPath(d.path) : ''
       switch (operation) {
         case 'sftp.list':
@@ -1075,7 +1152,10 @@ export class SftpService {
       this.queries--
     }
   }
-  private async transfer(p: import('zod').infer<(typeof sftp)['sftp.transfer']['input']>) {
+  private async transfer(p: import('zod').infer<(typeof sftp)['sftp.transfer']['input']>, downloadToLocal = false) {
+    const sourceSessionId = await this.transferSession(p.sourceSessionId)
+    const targetSessionId = downloadToLocal ? p.targetSessionId : await this.transferSession(p.targetSessionId)
+    p = { ...p, sourceSessionId, targetSessionId }
     const source = this.endpoint(p.sourceSessionId),
       target = this.endpoint(p.targetSessionId),
       paths = p.paths.map(cleanPath),
@@ -1083,6 +1163,7 @@ export class SftpService {
     const sourceOwner = this.getSession(p.sourceSessionId),
       targetOwner = this.getSession(p.targetSessionId),
       sameEndpoint = source === target || sourceOwner.binding === targetOwner.binding
+    if (downloadToLocal && (source.local || !target.local)) fail('FORBIDDEN', '请选择从服务器下载到本机')
     if (
       sameEndpoint &&
       paths.some(
@@ -1426,6 +1507,21 @@ export class SftpService {
     await this.save(j)
     this.schedule()
     return { tasks: [j.checkpoint.task], download_url: '' }
+  }
+  async downloadToDirectory(p: import('zod').infer<typeof sftpDownloadToDirectorySchema>) {
+    await this.ready
+    if (this.closed) fail('RUNTIME_CLOSED', '文件服务已关闭')
+    const result = await this.transfer({
+      sourceSessionId: p.sessionId,
+      targetSessionId: p.localSessionId,
+      paths: p.paths,
+      destDir: p.destDir,
+      conflictResolution: 'ask',
+      directoryMode: 'preserve',
+      background: true,
+    }, true)
+    if (!result.tasks?.length) fail('TRANSFER_NOT_STARTED', '未能创建下载任务')
+    return { tasks: result.tasks }
   }
   async downloadPath(taskId: string) {
     await this.ready

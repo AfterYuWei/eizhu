@@ -299,9 +299,7 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       const name = names[i],
         profileId = profiles[i]
       await wait(
-        "const row=[...document.querySelectorAll('.srv')].find(r=>r.title.startsWith(" +
-          JSON.stringify(name + ' ·') +
-          "));if(!row)return false;row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));return true",
+        `const row=document.querySelector('[data-profile-id="'+CSS.escape(${JSON.stringify(profileId)})+'"]');if(!row)return false;row.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));return true`,
       )
       await wait(
         'const session=(await window.eizhu.session.list()).find(r=>r.profile_id===' +

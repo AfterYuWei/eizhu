@@ -5,10 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useServerDetailStore } from '@/store/serverDetail'
 import { useSidebarDetailStore } from '@/store/sidebarDetail'
 import { useSessionStore } from '@/store/session'
+import { resetWorkspaceView, useWorkspaceViewStore } from '@/store/workspaceView'
 import { setWorkspaceGeneration } from '@/lib/workspaceScope'
+import * as platform from '@/lib/platform'
+import { DesktopError } from '@eizhu/contracts'
 import { ServerDetail } from './index'
 
-const { api } = vi.hoisted(() => ({ api: { createSession: vi.fn(), closeSession: vi.fn(), listFiles: vi.fn(), getInfo: vi.fn() } }))
+const { api } = vi.hoisted(() => ({ api: { createSession: vi.fn(), closeSession: vi.fn(), listFiles: vi.fn(), getInfo: vi.fn(), mkdir: vi.fn() } }))
 vi.mock('@/api/serverDetail', () => ({ serverDetailApi: api }))
 vi.mock('@/components/Editor/EditorDialog', () => ({ EditorDialog: () => null }))
 
@@ -36,11 +39,59 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  await resetWorkspaceView()
   host.remove()
   useServerDetailStore.setState({ details: {} })
   useSidebarDetailStore.setState({ detailCache: {} })
   useSessionStore.setState({ tabs: [] })
   vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+it('右侧 SFTP 无需打开独立页面即可接收外部拖入并刷新上传后的目录', async () => {
+  vi.spyOn(platform, 'getPlatformCapabilities').mockReturnValue({
+    ...platform.getPlatformCapabilities(), platform: 'macos', runtime: 'desktop', nativeFilePaths: true,
+  })
+  const task = { id: 'upload', file_name: 'project', direction: 'upload', status: 'queued', target_profile: 'server', size: 0, transferred: 0, speed: 0, started_at: 0 } as const
+  const transfer = vi.fn().mockResolvedValue({ tasks: [task] })
+  const createLocalSession = vi.fn().mockResolvedValue({ session_id: 'local', status: 'connected', home_dir: '/Users/user' })
+  vi.stubGlobal('eizhu', {
+    files: { pathForFile: () => '/Users/user/project' },
+    profile: { list: async () => [] },
+    sftp: { createSession: createLocalSession, list: async () => ({ path: '/Users/user', entries: [] }), transfer, closeSession: async () => undefined },
+  })
+  api.createSession.mockResolvedValue({ session_id: 'detail', home_dir: '/home' })
+  api.listFiles.mockResolvedValue({ path: '/home', entries: [{ path: '/home/inbox', name: 'inbox', is_dir: true, size: 0, mod_time: '' }] })
+  await act(async () => {
+    useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '测试服务器', sessionId: 'ssh', status: 'connected' }] })
+    await useServerDetailStore.getState().connect('server')
+  })
+  const folder = host.querySelector('[data-sftp-directory="/home/inbox"]')!
+  const dataTransfer = { types: ['Files'], items: [{ kind: 'file' }], files: [] as File[], dropEffect: 'none' }
+  const drag = (type: string) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+    folder.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  await act(async () => expect(drag('dragover')).toBe(true))
+  expect(dataTransfer.dropEffect).toBe('copy')
+  expect(folder.hasAttribute('data-upload-target')).toBe(true)
+  expect(useWorkspaceViewStore.getState().sftpStore).toBeNull()
+
+  dataTransfer.files = [new File([], 'project')]
+  await act(async () => expect(drag('drop')).toBe(true))
+  expect(createLocalSession).toHaveBeenCalledExactlyOnceWith({ profileId: 'local' })
+  expect(transfer).toHaveBeenCalledExactlyOnceWith({
+    sourceSessionId: 'local', targetSessionId: 'detail', paths: ['/Users/user/project'], destDir: '/home/inbox',
+    conflictResolution: 'ask', directoryMode: 'preserve', background: true,
+  })
+  expect(useWorkspaceViewStore.getState().activePage).toBe('terminal')
+  expect(folder.hasAttribute('data-upload-target')).toBe(false)
+  api.listFiles.mockClear()
+  await act(async () => useWorkspaceViewStore.getState().sftpStore!.getState().acceptTransferTasks([{ ...task, status: 'completed' }]))
+  expect(api.listFiles).toHaveBeenCalledExactlyOnceWith('detail', '/home', false)
 })
 
 it('右侧文件连接失效后自动重连，失败后延迟重试并恢复原目录', async () => {
@@ -63,6 +114,40 @@ it('右侧文件连接失效后自动重连，失败后延迟重试并恢复原�
   expect(api.createSession).toHaveBeenCalledTimes(3)
   expect(api.listFiles).toHaveBeenLastCalledWith('new-detail', '/work', false)
   expect(useServerDetailStore.getState().getStatus('server')).toMatchObject({ status: 'connected', refCount: 1 })
+})
+
+it('新建文件夹遇到断线时保留输入和目标目录，恢复连接后由用户重新提交', async () => {
+  vi.useFakeTimers()
+  api.createSession.mockResolvedValueOnce({ session_id: 'detail', home_dir: '/work' })
+  api.createSession.mockResolvedValueOnce({ session_id: 'recovered', home_dir: '/work' })
+  api.listFiles.mockResolvedValue({ entries: [{ name: 'project', path: '/work/project', is_dir: true, size: 0, mod_time: '' }] })
+  api.mkdir.mockRejectedValueOnce(new DesktopError({ code: 'NOT_FOUND', message: '文件会话已关闭' }))
+  api.mkdir.mockResolvedValueOnce(undefined)
+  await act(async () => {
+    useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected' }] })
+    await useServerDetailStore.getState().connect('server')
+  })
+  const selected = Array.from(host.querySelectorAll<HTMLElement>('.sdetail-file-row')).find((row) => row.textContent === 'project')!
+  await act(async () => selected.click())
+  await act(async () => selected.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+  const menuItem = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent === '新建文件夹')!
+  await act(async () => menuItem.click())
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Docker')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const submit = () => document.querySelector<HTMLFormElement>('[role="dialog"] form')!.requestSubmit()
+  await act(async () => submit())
+  expect(api.mkdir).toHaveBeenCalledExactlyOnceWith('detail', '/work/project/Docker')
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain('文件连接已断开')
+  await act(async () => vi.advanceTimersByTime(1000))
+  expect(api.mkdir).toHaveBeenCalledTimes(1)
+  expect(input.value).toBe('Docker')
+  await act(async () => submit())
+  expect(api.mkdir).toHaveBeenLastCalledWith('recovered', '/work/project/Docker')
+  expect(api.listFiles).toHaveBeenLastCalledWith('recovered', '/work/project', false)
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
 it('SSH 同 ID 重连的状态被批量渲染时仍自动恢复侧栏文件服务', async () => {

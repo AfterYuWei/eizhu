@@ -10,7 +10,6 @@ import { EditorDialog } from '@/components/Editor/EditorDialog';
 import { SftpStoreContext,useSftpStore } from './storeContext';
 import { type SftpStoreApi,type PaneSide,parentPath } from '@/store/sftp';
 import { useSftpTransfer } from '@/hooks/useSftpTransfer';
-import { useExternalDrop } from '@/hooks/useExternalDrop';
 import { sftpApi } from '@/api/sftp';
 import { HostKeyDialog } from './HostKeyDialog';
 import { isDesktopRuntime } from '@/lib/platform';
@@ -20,8 +19,6 @@ import { toast } from 'sonner';
 /** 当前工作空间唯一的 SFTP 页面，内部双栏各自保留服务器连接。 */
 export function SftpView({ store }: { store: SftpStoreApi }) {
     const [pickerPane, setPickerPane] = useState<PaneSide | null>(null);
-    // 桌面端外部文件拖入（原生文件拖放 → OS 真实路径导入；浏览器走 HTML5）
-    useExternalDrop(store);
     // Auto-connect the local server on mount (left pane default)
     useEffect(() => {
         const state = store.getState();

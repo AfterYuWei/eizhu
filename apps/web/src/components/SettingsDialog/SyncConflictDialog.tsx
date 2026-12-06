@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, Circle, Copy, X } from 'lucide-react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Check, Circle, Copy, TriangleAlert, X } from 'lucide-react'
 import { normalizeCommandError, SYNC_MERGE_FIELDS } from '@eizhu/contracts'
 import type {
   SyncConflict,
@@ -29,9 +29,37 @@ import { SYNC_ITEM_LABELS } from '@/types/sync'
 import { SyncCredentialComparison } from './SyncCredentialComparison'
 
 type Draft = { choice: SyncResolution['choice']; fields: NonNullable<SyncResolution['fields']> }
-type Staged = { conflict: SyncConflict; resolution: SyncResolution }
-const keyOf = (c: Pick<SyncConflict, 'itemType' | 'itemId'>) => `${c.itemType}:${c.itemId}`
+type Decision = { version: string; draft: Draft; staged: boolean } | { version: null }
+type Staged = { conflict: SyncConflict; draft: Draft }
+const keyOf = (c: SyncConflict) => `${c.itemType}:${c.itemId}`
+const versionOf = (c: SyncConflict) => `${c.localRevision}:${c.remoteRevision}:${c.remoteSource ?? 'cloud'}`
 const emptyDraft: Draft = { choice: 'merge', fields: {} }
+const sides = ['local', 'cloud'] as const
+type Side = (typeof sides)[number]
+const deletionSummaryFields: Record<SyncConflict['itemType'], readonly SyncMergeField[]> = {
+  group: ['name', 'parent_id'],
+  profile: ['name', 'host', 'port', 'username', 'note', 'credential_changed'],
+  snippet: ['name', 'content', 'description'],
+  vault: ['name', 'username', 'remark', 'credential_changed'],
+}
+
+function sourceName(c: SyncConflict, side: Side = 'cloud') {
+  if (side === 'local') return '本机'
+  return c.remoteSource === 'offline' ? '离线副本' : '云端'
+}
+
+function selectedSide(draft: Draft, field: SyncMergeField): Side | undefined {
+  if (draft.choice === 'keep_local') return 'local'
+  if (draft.choice === 'use_cloud') return 'cloud'
+  if (draft.choice === 'merge') return draft.fields[field]
+}
+
+function survivingFields(c: SyncConflict, side: Side) {
+  const summary = side === 'local' ? c.local : c.remote
+  return deletionSummaryFields[c.itemType].filter(
+    (field) => field === 'credential_changed' || (summary?.[field] != null && summary[field] !== ''),
+  )
+}
 
 export function SyncConflictDialog({
   open,
@@ -119,47 +147,90 @@ export function SyncConflictWorkbench({
   mock?: boolean
 }) {
   const [selected, setSelected] = useState<{ key: string; focus: typeof focusItem } | null>(null)
-  const [drafts, setDrafts] = useState<Record<string, Draft>>({})
-  const [staged, setStaged] = useState<Record<string, Staged>>({})
-  const [preview, setPreview] = useState(false),
-    [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null),
-    [message, setMessage] = useState('')
+  const [decisions, setDecisions] = useState<Record<string, Decision>>({})
+  const [review, setReview] = useState<Staged[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [message, setMessage] = useState('')
   const lock = useRef(false)
-  const focused = focusItem ? `${focusItem.type}:${focusItem.id}` : null
-  const selectedKey = selected?.focus === focusItem ? selected.key : null
+  const titleRef = useRef<HTMLHeadingElement>(null)
+  const detailHeading = useRef<HTMLHeadingElement>(null)
+  const reviewButton = useRef<HTMLButtonElement>(null)
+  const activeItem = useRef<HTMLButtonElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const focusAfter = useRef<'title' | 'detail' | 'review' | null>(null)
+  const valueId = useId()
+
+  const conflictsByKey = new Map(conflicts.map((c) => [keyOf(c), c]))
+  const focused = focusItem ? `${focusItem.type}:${focusItem.id}` : ''
+  const selectedKey = selected?.focus === focusItem ? selected?.key : undefined
   const current =
-    conflicts.find((c) => keyOf(c) === selectedKey) ??
-    conflicts.find((c) => keyOf(c) === focused) ??
-    conflicts[0]
+    (selectedKey ? conflictsByKey.get(selectedKey) : undefined) ?? conflictsByKey.get(focused) ?? conflicts[0]
   const currentKey = current ? keyOf(current) : ''
-  const draft = drafts[currentKey] ?? emptyDraft
+  const currentVersion = current ? versionOf(current) : ''
+  const currentDecision = decisions[currentKey]
+  const draft = currentDecision?.version === currentVersion ? currentDecision.draft : emptyDraft
   const changed = current ? syncChangedFields(current) : []
-  const canMerge = current && !current.localDeleted && !current.remoteDeleted
+  const canCompare = Boolean(current && !current.localDeleted && !current.remoteDeleted)
+  const same =
+    current && canCompare
+      ? (SYNC_MERGE_FIELDS[current.itemType] as readonly SyncMergeField[]).filter(
+          (field) =>
+            !changed.includes(field) && !field.endsWith('_changed') && current.local?.[field] != null,
+        )
+      : []
+  const chosenCount = changed.filter((field) => selectedSide(draft, field)).length
   const complete =
-    draft.choice !== 'merge' ||
-    (canMerge && changed.length > 0 && changed.every((field) => draft.fields[field]))
-  const stagedEntries = Object.values(staged)
-  const stale = stagedEntries.some(
-    (entry) =>
-      !conflicts.some(
-        (c) =>
-          keyOf(c) === keyOf(entry.conflict) &&
-          c.localRevision === entry.conflict.localRevision &&
-          c.remoteRevision === entry.conflict.remoteRevision &&
-          c.remoteSource === entry.conflict.remoteSource,
-      ),
-  )
-  function sourceName(c: SyncConflict) {
-    return c.remoteSource === 'offline' ? '离线副本' : '云端'
-  }
-  function display(c: SyncConflict, field: SyncMergeField, side: 'local' | 'cloud'): string {
+    draft.choice !== 'merge' || (canCompare && changed.length > 0 && changed.length === chosenCount)
+  const staged = conflicts.flatMap((c): Staged[] => {
+    const decision = decisions[keyOf(c)]
+    return decision?.version === versionOf(c) && decision.staged
+      ? [{ conflict: c, draft: decision.draft }]
+      : []
+  })
+  const currentStaged = currentDecision?.version === currentVersion && currentDecision.staged
+  const outdatedCount = conflicts.filter((c) => {
+    const decision = decisions[keyOf(c)]
+    return decision && decision.version !== versionOf(c)
+  }).length
+  const reviewStale =
+    review?.some(({ conflict: c }) => {
+      const key = keyOf(c)
+      const live = conflictsByKey.get(key)
+      return !live || versionOf(c) !== versionOf(live) || decisions[key]?.version !== versionOf(c)
+    }) ?? false
+
+  useEffect(() => {
+    const versions = new Map(conflicts.map((c) => [keyOf(c), versionOf(c)]))
+    setDecisions((previous) => {
+      let next = previous
+      for (const [key, decision] of Object.entries(previous)) {
+        const version = versions.get(key)
+        if (version && (decision.version === version || decision.version === null)) continue
+        if (next === previous) next = { ...previous }
+        if (version) next[key] = { version: null }
+        else delete next[key]
+      }
+      return next
+    })
+  }, [conflicts])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    activeItem.current?.scrollIntoView?.({ block: 'nearest' })
+    if (focusAfter.current === 'detail') (detailHeading.current ?? titleRef.current)?.focus()
+    if (focusAfter.current === 'title') titleRef.current?.focus()
+    if (focusAfter.current === 'review') reviewButton.current?.focus()
+    focusAfter.current = null
+  }, [open, currentKey, currentStaged, review])
+
+  function display(c: SyncConflict, field: SyncMergeField, side: Side): string {
     const value = side === 'local' ? c.local : c.remote
     if (field === 'credential_changed') return syncCredentialDescription(value, vaultNames)
-    if (field === 'options_changed')
-      return value?.jump_profile_id
-        ? `跳板：${profiles.find((p) => p.id === value.jump_profile_id)?.name ?? value.jump_profile_id}`
-        : `${side === 'local' ? '本机' : sourceName(c)}高级配置`
+    if (field === 'options_changed') {
+      const id = value?.jump_profile_id
+      return id ? `跳板服务器 · ${profiles.find((p) => p.id === id)?.name ?? id}` : '无跳板服务器'
+    }
     const raw = value?.[field]
     if ((field === 'group_id' || field === 'parent_id') && typeof raw === 'string')
       return groups.find((g) => g.id === raw)?.name ?? raw
@@ -168,112 +239,250 @@ export function SyncConflictWorkbench({
     if (typeof raw === 'boolean') return raw ? '是' : '否'
     return String(raw)
   }
+
   function change(next: Draft) {
-    setDrafts((previous) => ({ ...previous, [currentKey]: next }))
-    setStaged((previous) => {
-      const rest = { ...previous }
-      delete rest[currentKey]
-      return rest
-    })
+    setDecisions((previous) => ({
+      ...previous,
+      [currentKey]: { version: currentVersion, draft: next, staged: false },
+    }))
     setError(null)
     setMessage('')
   }
-  function result(c: SyncConflict, resolution: Draft) {
-    if (resolution.choice === 'keep_both') {
+
+  function chooseField(field?: SyncMergeField, side?: Side) {
+    const fields: Draft['fields'] = {}
+    for (const changedField of changed) {
+      const source = selectedSide(draft, changedField)
+      if (source) fields[changedField] = source
+    }
+    if (field && side) fields[field] = side
+    change({ choice: 'merge', fields })
+  }
+
+  function select(c: SyncConflict, moveFocus = false) {
+    if (moveFocus && currentKey !== keyOf(c)) focusAfter.current = 'detail'
+    setSelected({ key: keyOf(c), focus: focusItem })
+    setMessage('')
+    setError(null)
+  }
+
+  function result(c: SyncConflict, choice: Draft) {
+    if (choice.choice === 'keep_both') {
       const suffix = '（云端副本）'
       return (
         <>
-          <p className="sync-conflict-result-note">{syncResolutionLabel(c, resolution.choice)}</p>
-          <div className="sync-conflict-result-field">
-            <span>新增副本</span>
-            <span>
-              {(c.remote?.name ?? c.name).slice(0, 512 - suffix.length)}
-              {suffix}
-            </span>
-          </div>
+          <p className="sync-conflict-help">保留本机条目，另存{sourceName(c)}版本。</p>
+          <dl className="sync-conflict-result-fields">
+            <div className="sync-conflict-result-field">
+              <dt>新增副本</dt>
+              <dd>
+                {(c.remote?.name ?? c.name).slice(0, 512 - suffix.length)}
+                {suffix}
+              </dd>
+            </div>
+          </dl>
         </>
       )
     }
     const side =
-      resolution.choice === 'keep_local' ? 'local' : resolution.choice === 'use_cloud' ? 'cloud' : null
-    if (side && (side === 'local' ? c.localDeleted : c.remoteDeleted))
+      choice.choice === 'keep_local' ? 'local' : choice.choice === 'use_cloud' ? 'cloud' : undefined
+    const versionSide = c.localDeleted || c.remoteDeleted ? side : undefined
+    if (versionSide && (versionSide === 'local' ? c.localDeleted : c.remoteDeleted)) {
       return (
-        <p className="sync-conflict-result-note sync-conflict-danger">
-          {syncResolutionLabel(c, resolution.choice)}
+        <p className="sync-conflict-danger">
+          {c.localDeleted ? '本机条目将保持删除。' : '此条目将从本机移除。'}
         </p>
       )
-    return syncChangedFields(c).map((field) => (
-      <div className="sync-conflict-result-field" key={field}>
-        <span>{SYNC_FIELD_LABELS[field]}</span>
-        <span>
-          {side
-            ? `${field === 'credential_changed' ? `采用${side === 'local' ? '本机' : sourceName(c)}凭据\n` : ''}${display(c, field, side)}`
-            : resolution.fields[field]
-              ? `${field === 'credential_changed' ? `采用${resolution.fields[field] === 'local' ? '本机' : sourceName(c)}凭据\n` : ''}${display(c, field, resolution.fields[field])}`
-              : '待选择'}
-        </span>
-      </div>
-    ))
-  }
-  function stage() {
-    if (!current || !complete) return
-    const resolution: SyncResolution = {
-      itemType: current.itemType,
-      itemId: current.itemId,
-      remoteRevision: current.remoteRevision,
-      remoteSource: current.remoteSource ?? 'cloud',
-      choice: draft.choice,
-      ...(draft.choice === 'merge' ? { fields: { ...draft.fields } } : {}),
     }
-    const next = { ...staged, [currentKey]: { conflict: current, resolution } }
-    setStaged(next)
-    const pending = conflicts.find((c) => !next[keyOf(c)])
-    if (pending) setSelected({ key: keyOf(pending), focus: focusItem })
-    setMessage(`已暂存“${current.name}”的选择，尚未修改数据。`)
+    const fields = versionSide
+      ? survivingFields(c, versionSide).map((field) => ({ field, side: versionSide } as const))
+      : syncChangedFields(c).flatMap((field) => {
+          const chosen = selectedSide(choice, field)
+          return chosen ? [{ field, side: chosen }] : []
+        })
+    if (!fields.length && !versionSide) {
+      return (
+        <p className="sync-conflict-help">
+          {side ? syncResolutionLabel(c, choice.choice) : '选择后在这里查看结果。'}
+        </p>
+      )
+    }
+    return (
+      <>
+        {versionSide && <p>{c.localDeleted ? `从${sourceName(c)}恢复到本机。` : '保留本机现有条目。'}</p>}
+        {fields.length > 0 && (
+          <dl className="sync-conflict-result-fields">
+            {fields.map(({ field, side }) => (
+              <div className="sync-conflict-result-field" key={field}>
+                <dt>
+                  {SYNC_FIELD_LABELS[field]} <span>{sourceName(c, side)}</span>
+                </dt>
+                <dd data-field={field}>{display(c, field, side)}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </>
+    )
   }
+
+  function stage() {
+    if (!current || !complete || currentStaged) return
+    setDecisions((previous) => ({
+      ...previous,
+      [currentKey]: { version: currentVersion, draft, staged: true },
+    }))
+    const pending = conflicts.find((c) => {
+      if (keyOf(c) === currentKey) return false
+      const decision = decisions[keyOf(c)]
+      return decision?.version !== versionOf(c) || !decision.staged
+    })
+    if (pending) select(pending, true)
+    else focusAfter.current = 'review'
+  }
+
   async function apply() {
-    if (lock.current || stale || !stagedEntries.length) return
+    const first = review?.[0]?.conflict
+    if (lock.current || reviewStale || !review || !first) return
+    const resolutions = review.map(({ conflict: c, draft }): SyncResolution => ({
+      itemType: c.itemType,
+      itemId: c.itemId,
+      remoteRevision: c.remoteRevision,
+      remoteSource: c.remoteSource ?? 'cloud',
+      choice: draft.choice,
+      ...(draft.choice === 'merge' ? { fields: draft.fields } : {}),
+    }))
     lock.current = true
     setBusy(true)
     setError(null)
     try {
-      await resolveConflicts({
-        localRevision: stagedEntries[0].conflict.localRevision,
-        resolutions: stagedEntries.map((entry) => entry.resolution),
-      })
+      await resolveConflicts({ localRevision: first.localRevision, resolutions })
       setMessage(
         mock
-          ? `已模拟应用 ${stagedEntries.length} 项选择，仅更新当前弹窗内的示例。`
-          : `已应用 ${stagedEntries.length} 项选择。${enabled ? '待提交变更将继续同步。' : '自动同步仍已暂停，需上传的修改保留在本机队列。'}`,
+          ? `已模拟应用 ${review.length} 项选择。`
+          : `已应用 ${review.length} 项选择。${enabled ? '需上传的修改将继续同步。' : '自动同步已暂停，需上传的修改保留在本机。'}`,
       )
-      setStaged({})
-      setDrafts({})
-      setPreview(false)
+      setDecisions((previous) => {
+        const next = { ...previous }
+        for (const { conflict } of review) delete next[keyOf(conflict)]
+        return next
+      })
+      focusAfter.current = 'title'
+      setReview(null)
     } catch (cause) {
-      const failure = normalizeCommandError(cause)
-      setError(failure.error.message)
+      const failure = normalizeCommandError(cause).error
+      setError(
+        failure.code === 'SYNC_DEPENDENCY'
+          ? '这些选择无法一起应用。请返回检查关联分组、凭据或跳板服务器，并将关联冲突一起暂存。'
+          : failure.message,
+      )
+      if (failure.code === 'CONFLICT_CHANGED') {
+        setDecisions((previous) => {
+          const next = { ...previous }
+          for (const { conflict: c } of review) {
+            const key = keyOf(c)
+            if (next[key]?.version === versionOf(c)) next[key] = { version: null }
+          }
+          return next
+        })
+      }
     } finally {
       lock.current = false
       setBusy(false)
     }
   }
+
+  function openReview(next: Staged[] | null) {
+    focusAfter.current = next ? 'title' : 'detail'
+    setError(null)
+    setMessage('')
+    setReview(next)
+  }
+
   function close(value: boolean) {
     if (lock.current) return
     if (!value) {
-      setPreview(false)
+      setReview(null)
+      setError(null)
+      setMessage('')
     }
     onOpenChange(value)
   }
+
+  const dependencies = current
+    ? conflictDependencies(current).map((dep) => {
+        const key = `${dep.type}:${dep.id}`
+        const target = conflictsByKey.get(key)
+        const name =
+          target?.name ??
+          (dep.type === 'group'
+            ? groups.find((g) => g.id === dep.id)?.name
+            : dep.type === 'vault'
+              ? vaultNames[dep.id]
+              : profiles.find((p) => p.id === dep.id)?.name) ??
+          dep.id
+        return { key, name, target }
+      })
+    : []
+  // Removing a group, credential or jump host can also affect entries that reference it.
+  if (
+    current &&
+    current.itemType !== 'snippet' &&
+    (current.localDeleted || current.remoteDeleted || current.reason === 'dependency')
+  ) {
+    const related = new Set(dependencies.map(({ key }) => key))
+    for (const c of conflicts) {
+      const key = keyOf(c)
+      if (key === currentKey || related.has(key)) continue
+      if (conflictDependencies(c).some((dep) => dep.type === current.itemType && dep.id === current.itemId))
+        dependencies.push({ key, name: c.name, target: c })
+    }
+  }
+  const deletionCount =
+    review?.filter(
+      ({ conflict, draft }) =>
+        (draft.choice === 'keep_local' && conflict.localDeleted) ||
+        (draft.choice === 'use_cloud' && conflict.remoteDeleted),
+    ).length ?? 0
+
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent
         className="sync-conflict-dialog"
+        data-empty={!current && !review}
         showCloseButton={false}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          titleRef.current?.focus()
+        }}
+        onCloseAutoFocus={(event) => {
+          if (!opener.current?.isConnected || opener.current === document.body) return
+          event.preventDefault()
+          opener.current.focus()
+        }}
         onEscapeKeyDown={(event) => {
           if (lock.current) event.preventDefault()
+          else if (review) {
+            event.preventDefault()
+            openReview(null)
+          }
         }}
         onInteractOutside={(event) => event.preventDefault()}
       >
+        <header className="sync-conflict-heading">
+          <DialogTitle ref={titleRef} tabIndex={-1}>
+            {review ? '确认合并结果' : '合并工作台'}
+            {mock ? ' · Mock' : ''}
+          </DialogTitle>
+          <DialogDescription>
+            {mock
+              ? '示例数据仅用于演示。'
+              : review
+                ? '确认后将已暂存的选择应用到本机。'
+                : '比较两个版本，为每项冲突选择保留的内容。'}
+          </DialogDescription>
+        </header>
         <Button
           size="icon"
           variant="ghost"
@@ -284,399 +493,382 @@ export function SyncConflictWorkbench({
         >
           <X size={16} />
         </Button>
-        <div className="sync-conflict-heading">
-          <DialogTitle>
-            {preview ? '确认合并结果' : '合并工作台'}
-            {mock ? ' · Mock' : ''}
-          </DialogTitle>
-          <DialogDescription>
-            {mock ? (
-              '仅演示冲突选择，所有示例只存在于此弹窗，不写入或同步。'
-            ) : (
-              <>
-                {preview ? '确认后统一应用至本机。' : '逐字段选择，暂存后统一应用。'}
-                {enabled ? '自动同步已开启。' : '自动同步已暂停。'}
-              </>
+        {(error || loadError || message || (reviewStale && !busy) || (!review && outdatedCount > 0)) && (
+          <div className="sync-conflict-feedback">
+            {error && (
+              <p role="alert" className="sync-conflict-error">
+                {error}
+              </p>
             )}
-          </DialogDescription>
-        </div>
-        {(error || loadError || message || stale) && (
-          <div className="sync-conflict-feedback" role={error || stale ? 'alert' : 'status'}>
-            {error && <p className="sync-conflict-error">{error}</p>}
-            {loadError && <p className="sync-conflict-error">{loadError}</p>}
-            {stale && <p className="sync-conflict-error">数据已变化，请重新查看并暂存选择。</p>}
-            {message && <p>{message}</p>}
+            {loadError && <p role="status">{loadError}</p>}
+            {reviewStale && !busy && <p role="alert">预览中的数据已变化，请返回核对后重新预览。</p>}
+            {!review && outdatedCount > 0 && (
+              <p role="status">{outdatedCount} 项冲突的数据已变化，请重新核对标记的条目。</p>
+            )}
+            {message && <p role="status">{message}</p>}
           </div>
         )}
         <div className="sync-conflict-body">
-          {preview ? (
-            <div className="sync-conflict-preview">
-              {stagedEntries.map(({ conflict: c, resolution }) => (
-                <section key={keyOf(c)}>
-                  <h3>
-                    {c.name}
-                    <span
-                      className={
-                        (resolution.choice === 'keep_local' && c.localDeleted) ||
-                        (resolution.choice === 'use_cloud' && c.remoteDeleted)
-                          ? 'sync-conflict-danger'
-                          : undefined
-                      }
-                    >
-                      {SYNC_ITEM_LABELS[c.itemType]} · {syncResolutionLabel(c, resolution.choice)}
-                    </span>
-                  </h3>
-                  <div className="sync-conflict-preview-fields">
-                    {result(c, { choice: resolution.choice, fields: resolution.fields ?? {} })}
-                  </div>
-                </section>
-              ))}
-            </div>
+          {review ? (
+            reviewStale && !busy ? (
+              <div className="sync-conflict-empty">
+                <TriangleAlert size={20} aria-hidden="true" />
+                <h3>请重新核对冲突</h3>
+              </div>
+            ) : (
+              <div className="sync-conflict-preview" aria-busy={busy}>
+                <p className="sync-conflict-review-summary">
+                  应用 {review.length} 项
+                  {deletionCount > 0 && (
+                    <span className="sync-conflict-danger"> · 保留删除 {deletionCount} 项</span>
+                  )}
+                  {conflicts.length > review.length && ` · 仍有 ${conflicts.length - review.length} 项待处理`}
+                </p>
+                {review.map(({ conflict: c, draft }) => {
+                  const choice = draft.choice
+                  const deletes =
+                    (choice === 'keep_local' && c.localDeleted) || (choice === 'use_cloud' && c.remoteDeleted)
+                  return (
+                    <section key={keyOf(c)}>
+                      <header>
+                        <h3>{c.name}</h3>
+                        <p>
+                          {SYNC_ITEM_LABELS[c.itemType]} ·{' '}
+                          <span className={deletes ? 'sync-conflict-danger' : undefined}>
+                            {syncResolutionLabel(c, choice)}
+                          </span>
+                        </p>
+                      </header>
+                      {result(c, draft)}
+                    </section>
+                  )
+                })}
+              </div>
+            )
           ) : current ? (
             <div className="sync-conflict-workspace">
-              <nav className="sync-conflict-list" aria-label="冲突条目">
+              <aside className="sync-conflict-rail">
                 <div className="sync-conflict-list-heading">
                   <span>冲突条目</span>
                   <span>{conflicts.length}</span>
                 </div>
-                {conflicts.map((c) => (
-                  <Tooltip key={keyOf(c)}>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        disabled={busy}
-                        aria-pressed={keyOf(c) === currentKey}
-                        onClick={() => {
-                          setSelected({ key: keyOf(c), focus: focusItem })
-                          setError(null)
-                        }}
-                      >
-                        <span className="sync-conflict-item-line">
-                          <span className="sync-conflict-item-name">{c.name}</span>
-                          {staged[keyOf(c)] ? <Check size={13} aria-label="已暂存" /> : null}
-                        </span>
-                        <small>
-                          {SYNC_ITEM_LABELS[c.itemType]}
-                          {staged[keyOf(c)] ? ' · 已暂存' : ''}
-                        </small>
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent side="right">{c.name}</TooltipContent>
-                  </Tooltip>
-                ))}
-              </nav>
-              <section className="sync-conflict-detail" aria-label="字段差异">
-                <div>
-                  <h3>{current.name}</h3>
-                  <p className="sync-conflict-help">
-                    {current.localDeleted || current.remoteDeleted
-                      ? '删除与修改冲突 · 选择保留的版本'
-                      : current.reason === 'dependency'
-                        ? '关联关系需要一并核对'
-                        : `${changed.length} 个字段存在差异`}
-                  </p>
-                </div>
-                {canMerge && (
-                  <div className="sync-conflict-shortcuts">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      aria-pressed={draft.choice === 'keep_local'}
-                      onClick={() => change({ choice: 'keep_local', fields: {} })}
-                    >
-                      {draft.choice === 'keep_local' && <Check size={13} />}
-                      整条用本机
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      aria-pressed={draft.choice === 'use_cloud'}
-                      onClick={() => change({ choice: 'use_cloud', fields: {} })}
-                    >
-                      {draft.choice === 'use_cloud' && <Check size={13} />}
-                      整条用{sourceName(current)}
-                    </Button>
-                    {current.itemType === 'profile' && canMerge && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        aria-pressed={draft.choice === 'keep_both'}
-                        onClick={() => change({ choice: 'keep_both', fields: {} })}
-                      >
-                        {draft.choice === 'keep_both' ? <Check size={13} /> : <Copy size={13} />}
-                        保留双方
-                      </Button>
-                    )}
-                  </div>
-                )}
-                {canMerge ? (
-                  changed.map((field) => (
-                    <div className="sync-conflict-field" key={field}>
-                      <span className="sync-conflict-field-label">{SYNC_FIELD_LABELS[field]}</span>
-                      {field === 'credential_changed' && (
-                        <p className="sync-conflict-help">
-                          差异：
-                          {current.local?.credential_differences
-                            ?.map((key) => SYNC_CREDENTIAL_FIELD_LABELS[key])
-                            .join('、') || '凭据内容'}
-                          。 密码等内容默认隐藏；修改时间仅供参考，不代表凭据一定有效。
-                        </p>
+                <nav className="sync-conflict-list" aria-label="冲突条目">
+                  {conflicts.map((c) => {
+                    const key = keyOf(c)
+                    const decision = decisions[key]
+                    const outdated = decision && decision.version !== versionOf(c)
+                    const ready = !outdated && decision?.staged
+                    return (
+                      <Tooltip key={key}>
+                        <TooltipTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            ref={key === currentKey ? activeItem : undefined}
+                            aria-pressed={key === currentKey}
+                            onClick={() => select(c)}
+                          >
+                            <span className="sync-conflict-item-line">
+                              <span className="sync-conflict-item-name">{c.name}</span>
+                              {ready && <Check size={13} aria-hidden="true" />}
+                              {outdated && <TriangleAlert size={13} aria-hidden="true" />}
+                            </span>
+                            <small>
+                              {SYNC_ITEM_LABELS[c.itemType]}
+                              {outdated ? ' · 需重新核对' : ready ? ' · 已暂存' : decision ? ' · 选择中' : ''}
+                            </small>
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent side="right">{c.name}</TooltipContent>
+                      </Tooltip>
+                    )
+                  })}
+                </nav>
+              </aside>
+              <div className="sync-conflict-panels" key={currentKey}>
+                <section className="sync-conflict-detail" aria-label="字段差异">
+                  <header className="sync-conflict-detail-heading">
+                    <h3 ref={detailHeading} tabIndex={-1}>
+                      {current.name}
+                    </h3>
+                    <p className="sync-conflict-help">
+                      {canCompare
+                        ? changed.length
+                          ? `${changed.length} 个字段存在差异`
+                          : '请选择需要保留的版本'
+                        : '删除与修改冲突'}
+                    </p>
+                  </header>
+                  {dependencies.length > 0 && (
+                    <div className="sync-conflict-dependencies">
+                      <span>关联条目</span>
+                      {dependencies.map(({ key, name, target }) =>
+                        target ? (
+                          <Button key={key} size="xs" variant="outline" onClick={() => select(target, true)}>
+                            {name} · 查看冲突
+                          </Button>
+                        ) : (
+                          <span className="sync-conflict-reference" key={key}>
+                            {name}
+                          </span>
+                        ),
                       )}
-                      <div className="sync-conflict-options">
-                        {(['local', 'cloud'] as const).map((side) => {
-                          const selected =
-                            draft.choice === (side === 'local' ? 'keep_local' : 'use_cloud') ||
-                            (draft.choice === 'merge' && draft.fields[field] === side)
+                    </div>
+                  )}
+                  {canCompare ? (
+                    <>
+                      <div className="sync-conflict-shortcuts" role="group" aria-label="选择处理方式">
+                        {sides.map((side) => {
+                          const choice = side === 'local' ? 'keep_local' : 'use_cloud'
+                          const pressed = draft.choice === choice
+                          return (
+                            <Button
+                              key={side}
+                              size="sm"
+                              variant="outline"
+                              aria-pressed={pressed}
+                              onClick={() => {
+                                if (!pressed) change({ choice, fields: {} })
+                              }}
+                            >
+                              {pressed && <Check size={13} />}
+                              整条用{sourceName(current, side)}
+                            </Button>
+                          )
+                        })}
+                        {changed.length > 0 && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-pressed={draft.choice === 'merge'}
+                            onClick={() => {
+                              if (draft.choice !== 'merge') chooseField()
+                            }}
+                          >
+                            按字段选择
+                          </Button>
+                        )}
+                        {current.itemType === 'profile' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-pressed={draft.choice === 'keep_both'}
+                            onClick={() => {
+                              if (draft.choice !== 'keep_both') change({ choice: 'keep_both', fields: {} })
+                            }}
+                          >
+                            {draft.choice === 'keep_both' ? <Check size={13} /> : <Copy size={13} />}
+                            保留双方
+                          </Button>
+                        )}
+                      </div>
+                      {changed.length > 0 && (
+                        <div className="sync-conflict-comparison">
+                          <div className="sync-conflict-sources" aria-hidden="true">
+                            <span>本机</span>
+                            <span>{sourceName(current)}</span>
+                          </div>
+                          {changed.map((field) => (
+                            <div
+                              className="sync-conflict-field"
+                              key={field}
+                              role="group"
+                              aria-label={SYNC_FIELD_LABELS[field]}
+                            >
+                              <span className="sync-conflict-field-label">{SYNC_FIELD_LABELS[field]}</span>
+                              {field === 'credential_changed' && (
+                                <p className="sync-conflict-help">
+                                  差异：
+                                  {current.local?.credential_differences
+                                    ?.map((key) => SYNC_CREDENTIAL_FIELD_LABELS[key])
+                                    .join('、') || '凭据内容'}
+                                  。选择时会采用整组凭据。
+                                </p>
+                              )}
+                              {field === 'options_changed' && (
+                                <p className="sync-conflict-help">
+                                  这里显示跳板摘要。选择时会采用整组高级配置。
+                                </p>
+                              )}
+                              <div className="sync-conflict-options">
+                                {sides.map((side) => {
+                                  const pressed = selectedSide(draft, field) === side
+                                  const id = `${valueId}-${field}-${side}`
+                                  return (
+                                    <div className="sync-conflict-value" key={side} data-selected={pressed}>
+                                      <span id={id} data-field={field}>
+                                        {display(current, field, side)}
+                                      </span>
+                                      {draft.choice !== 'keep_both' && (
+                                        <Button
+                                          variant="ghost"
+                                          aria-pressed={pressed}
+                                          aria-describedby={id}
+                                          aria-label={`${SYNC_FIELD_LABELS[field]}：采用${sourceName(current, side)}`}
+                                          onClick={() => {
+                                            if (!pressed) chooseField(field, side)
+                                          }}
+                                        >
+                                          {pressed ? <Check size={14} /> : <Circle size={14} />}
+                                        </Button>
+                                      )}
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                              {field === 'credential_changed' && open && (
+                                <SyncCredentialComparison
+                                  key={currentVersion}
+                                  conflict={current}
+                                  busy={busy}
+                                  revealCredentials={revealCredentials}
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {same.length > 0 && (
+                        <details className="sync-conflict-same">
+                          <summary>查看相同字段（{same.length}）</summary>
+                          <dl className="sync-conflict-result-fields">
+                            {same.map((field) => (
+                              <div className="sync-conflict-result-field" key={field}>
+                                <dt>{SYNC_FIELD_LABELS[field]}</dt>
+                                <dd data-field={field}>{display(current, field, 'local')}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        </details>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="sync-conflict-deletion">
+                        {sides.map((side) => {
+                          const deleted = side === 'local' ? current.localDeleted : current.remoteDeleted
+                          const choice = side === 'local' ? 'keep_local' : 'use_cloud'
+                          const label = deleted
+                            ? syncResolutionLabel(current, choice)
+                            : side === 'local'
+                              ? '保留本机条目'
+                              : `恢复${sourceName(current)}条目`
+                          const pressed = draft.choice === choice
                           return (
                             <Button
                               key={side}
                               variant="ghost"
-                              disabled={busy}
-                              aria-label={`${SYNC_FIELD_LABELS[field]}：采用${side === 'local' ? '本机' : sourceName(current)}`}
-                              aria-pressed={selected}
+                              className="sync-conflict-deletion-option"
+                              data-deleted={deleted}
+                              aria-label={label}
+                              aria-pressed={pressed}
                               onClick={() => {
-                                const fields = { ...draft.fields }
-                                if (draft.choice === 'keep_local' || draft.choice === 'use_cloud')
-                                  for (const changedField of changed)
-                                    fields[changedField] = draft.choice === 'keep_local' ? 'local' : 'cloud'
-                                fields[field] = side
-                                change({ choice: 'merge', fields })
+                                if (!pressed) change({ choice, fields: {} })
                               }}
                             >
                               <span className="sync-conflict-source">
-                                {selected ? (
-                                  <Check className="sync-conflict-radio" />
-                                ) : (
-                                  <Circle className="sync-conflict-radio" />
-                                )}
-                                {side === 'local' ? '本机' : sourceName(current)}
+                                {sourceName(current, side)}
+                                <span>{deleted ? '已删除' : '有可保留的版本'}</span>
                               </span>
-                              <span>{display(current, field, side)}</span>
+                              <span className="sync-conflict-deletion-title">
+                                {pressed ? <Check size={14} /> : <Circle size={14} />}
+                                {label}
+                              </span>
+                              {deleted ? (
+                                <span className="sync-conflict-help">
+                                  {side === 'local' ? '本机条目保持删除。' : '从本机移除此条目。'}
+                                </span>
+                              ) : (
+                                <span className="sync-conflict-version-fields">
+                                  {survivingFields(current, side).map((field) => (
+                                    <span className="sync-conflict-version-field" key={field}>
+                                      <span>{SYNC_FIELD_LABELS[field]}</span>
+                                      <span data-field={field}>{display(current, field, side)}</span>
+                                    </span>
+                                  ))}
+                                </span>
+                              )}
                             </Button>
                           )
                         })}
                       </div>
-                      {field === 'credential_changed' && open && (
+                      {open && (current.itemType === 'vault' || current.itemType === 'profile') && (
                         <SyncCredentialComparison
-                          key={`${currentKey}:${current.localRevision}:${current.remoteRevision}:${current.remoteSource}`}
+                          key={currentVersion}
                           conflict={current}
                           busy={busy}
                           revealCredentials={revealCredentials}
                         />
                       )}
-                    </div>
-                  ))
-                ) : (
-                  <>
-                    <div className="sync-conflict-deletion">
-                      {(['local', 'cloud'] as const).map((side) => {
-                        const deleted = side === 'local' ? current.localDeleted : current.remoteDeleted
-                        const summary = side === 'local' ? current.local : current.remote
-                        const choice = side === 'local' ? 'keep_local' : 'use_cloud'
-                        const label = deleted
-                          ? side === 'local'
-                            ? '保留本机删除'
-                            : `采用${sourceName(current)}删除`
-                          : side === 'local'
-                            ? '保留本机条目'
-                            : `恢复${sourceName(current)}条目`
-                        const fields: readonly SyncMergeField[] =
-                          current.itemType === 'snippet'
-                            ? ['content', 'description']
-                            : current.itemType === 'profile'
-                              ? ['host', 'port', 'username', 'note']
-                              : current.itemType === 'group'
-                                ? ['name', 'parent_id']
-                                : ['name', 'username', 'remark']
-                        return (
-                          <Button
-                            key={side}
-                            variant="ghost"
-                            className="sync-conflict-deletion-option"
-                            data-deleted={deleted}
-                            disabled={busy}
-                            aria-label={label}
-                            aria-pressed={draft.choice === choice}
-                            onClick={() => change({ choice, fields: {} })}
-                          >
-                            <span className="sync-conflict-source">
-                              {draft.choice === choice ? (
-                                <Check className="sync-conflict-radio" />
-                              ) : (
-                                <Circle className="sync-conflict-radio" />
-                              )}
-                              {side === 'local' ? '本机' : sourceName(current)}
-                              <span className="sync-conflict-version-state">
-                                {deleted ? '已删除' : '保留修改'}
-                              </span>
-                            </span>
-                            <span className="sync-conflict-deletion-title">{label}</span>
-                            {deleted ? (
-                              <span className="sync-conflict-deletion-empty">
-                                不恢复此条目，保留删除结果。
-                              </span>
-                            ) : (
-                              <span className="sync-conflict-version-fields">
-                                {fields
-                                  .filter((field) => summary?.[field] !== undefined && summary[field] !== '')
-                                  .map((field) => (
-                                    <span className="sync-conflict-version-field" key={field}>
-                                      <span>{SYNC_FIELD_LABELS[field]}</span>
-                                      <span>{display(current, field, side)}</span>
-                                    </span>
-                                  ))}
-                                {(current.itemType === 'vault' || current.itemType === 'profile') && (
-                                  <span className="sync-conflict-version-field">
-                                    <span>认证与凭据</span>
-                                    <span>{display(current, 'credential_changed', side)}</span>
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                            <span className="sync-conflict-choice-state">
-                              {draft.choice === choice ? (
-                                <>
-                                  <Check size={13} />
-                                  已选择
-                                </>
-                              ) : deleted ? (
-                                '选择删除结果'
-                              ) : (
-                                '选择恢复版本'
-                              )}
-                            </span>
-                          </Button>
-                        )
-                      })}
-                    </div>
-                    {open && (current.itemType === 'vault' || current.itemType === 'profile') && (
-                      <SyncCredentialComparison
-                        key={`${currentKey}:${current.localRevision}:${current.remoteRevision}:${current.remoteSource}`}
-                        conflict={current}
-                        busy={busy}
-                        revealCredentials={revealCredentials}
-                      />
-                    )}
-                  </>
-                )}
-                {canMerge && (
-                  <details>
-                    <summary>查看相同字段</summary>
-                    {(SYNC_MERGE_FIELDS[current.itemType] as readonly SyncMergeField[])
-                      .filter(
-                        (field) =>
-                          !changed.includes(field) &&
-                          !field.endsWith('_changed') &&
-                          current.local?.[field] !== undefined,
-                      )
-                      .map((field) => (
-                        <div className="sync-conflict-same" key={field}>
-                          <span>{SYNC_FIELD_LABELS[field]}</span>
-                          <span>{display(current, field, 'local')}</span>
-                        </div>
-                      ))}
-                  </details>
-                )}
-                {(current.itemType === 'vault' || current.itemType === 'profile') && (
-                  <p className="sync-conflict-help">
-                    认证与凭据按整组选择。查看仅用于核对，暂存并应用后才会采用所选内容。
-                  </p>
-                )}
-                {!!conflictDependencies(current).length && (
-                  <div className="sync-conflict-dependencies">
-                    <span>关联条目</span>
-                    {conflictDependencies(current).map((dep) => {
-                      const target = conflicts.find((c) => c.itemType === dep.type && c.itemId === dep.id)
-                      const name =
-                        target?.name ??
-                        (dep.type === 'group'
-                          ? groups.find((g) => g.id === dep.id)?.name
-                          : dep.type === 'vault'
-                            ? vaultNames[dep.id]
-                            : profiles.find((p) => p.id === dep.id)?.name) ??
-                        dep.id
-                      return (
-                        <Button
-                          key={`${dep.type}:${dep.id}`}
-                          size="sm"
-                          variant="link"
-                          disabled={!target || busy}
-                          onClick={() => {
-                            if (target) setSelected({ key: keyOf(target), focus: focusItem })
-                          }}
-                        >
-                          {name}
-                          {target ? ' · 处理关联冲突' : ''}
-                        </Button>
-                      )
-                    })}
-                  </div>
-                )}
-              </section>
-              <aside className="sync-conflict-result" aria-label="合并结果">
-                <div className="sync-conflict-result-heading">
-                  <h3>合并结果</h3>
-                  <span>{staged[currentKey] ? '已暂存' : complete ? '待暂存' : '待选择'}</span>
-                </div>
-                {result(current, draft)}
-                <p className="sync-conflict-help">暂存不会立即修改或上传数据。</p>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !complete || Boolean(staged[currentKey])}
-                  onClick={stage}
-                >
-                  {staged[currentKey] ? (
-                    <>
-                      <Check size={13} />
-                      已暂存
                     </>
-                  ) : (
-                    '暂存此项'
                   )}
-                </Button>
-              </aside>
+                </section>
+                <aside className="sync-conflict-result" aria-label="合并结果">
+                  <div className="sync-conflict-result-heading">
+                    <h3>合并结果</h3>
+                    <span>
+                      {currentStaged
+                        ? '已暂存'
+                        : complete
+                          ? '可暂存'
+                          : changed.length && canCompare
+                            ? `已选 ${chosenCount} / ${changed.length} 个字段`
+                            : '待选择'}
+                    </span>
+                  </div>
+                  {result(current, draft)}
+                </aside>
+              </div>
             </div>
           ) : (
             <div className="sync-conflict-empty">
-              <Check size={20} />
+              <Check size={20} aria-hidden="true" />
               <h3>本次冲突已处理</h3>
-              <p>{mock ? '关闭后丢弃示例，下次打开重新开始。' : '关闭窗口后可在云同步页查看待同步状态。'}</p>
             </div>
           )}
         </div>
         <footer className="sync-conflict-footer">
           <p aria-live="polite">
-            {conflicts.length ? (
-              <>
-                已暂存 {stagedEntries.length} / {conflicts.length} 项 · 尚未应用
-              </>
-            ) : (
-              '本次冲突已处理'
-            )}
+            {review
+              ? mock
+                ? '应用后更新示例。'
+                : enabled
+                  ? '自动同步已开启。'
+                  : '自动同步已暂停。'
+              : conflicts.length
+                ? `已暂存 ${staged.length} / ${conflicts.length} 项 · 尚未应用`
+                : ''}
           </p>
           <div>
-            {preview ? (
+            {review ? (
               <>
-                <Button variant="outline" disabled={busy} onClick={() => setPreview(false)}>
-                  返回修改
+                <Button variant="outline" disabled={busy} onClick={() => openReview(null)}>
+                  {reviewStale ? '返回核对' : '返回修改'}
                 </Button>
-                <Button disabled={busy || stale || !stagedEntries.length} onClick={() => void apply()}>
+                <Button disabled={busy || reviewStale} onClick={() => void apply()}>
                   {busy ? '正在应用…' : mock ? '模拟应用' : '应用至本机'}
                 </Button>
               </>
             ) : (
               <>
-                <Button variant="outline" disabled={busy} onClick={() => close(false)}>
+                <Button variant="ghost" onClick={() => close(false)}>
                   {conflicts.length ? '稍后处理' : '完成'}
                 </Button>
-                {!!conflicts.length && (
-                  <Button disabled={!stagedEntries.length || stale || busy} onClick={() => setPreview(true)}>
-                    预览已选（{stagedEntries.length}）
-                  </Button>
+                {current && (
+                  <>
+                    {!currentStaged && (
+                      <Button disabled={!complete} onClick={stage}>
+                        暂存此项
+                      </Button>
+                    )}
+                    <Button
+                      ref={reviewButton}
+                      variant={complete && !currentStaged ? 'outline' : 'default'}
+                      disabled={!staged.length}
+                      onClick={() => openReview(staged)}
+                    >
+                      预览已选（{staged.length}）
+                    </Button>
+                  </>
                 )}
               </>
             )}

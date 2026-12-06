@@ -75,12 +75,16 @@ export function SyncCredentialComparison({
               aria-label={`${side === 'local' ? '本机' : conflict.remoteSource === 'offline' ? '离线副本' : '云端'}凭据内容`}
             >
               <h3>{side === 'local' ? '本机' : conflict.remoteSource === 'offline' ? '离线副本' : '云端'}</h3>
-              {fields.map((field) => (
-                <div className="sync-conflict-result-field" key={field}>
-                  <span>{SYNC_CREDENTIAL_FIELD_LABELS[field]}</span>
-                  <pre>{values[side]?.[field] || '未设置'}</pre>
-                </div>
-              ))}
+              <dl className="sync-conflict-result-fields">
+                {fields.map((field) => (
+                  <div className="sync-conflict-result-field" key={field}>
+                    <dt>{SYNC_CREDENTIAL_FIELD_LABELS[field]}</dt>
+                    <dd>
+                      <pre>{values[side]?.[field] || '未设置'}</pre>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
             </section>
           ))}
         </div>

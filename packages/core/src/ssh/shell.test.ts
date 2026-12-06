@@ -109,6 +109,10 @@ for (const shell of ['bash', 'zsh', 'fish']) {
       assert.equal(result.status, 0, result.stderr.toString())
       const output = new ShellOutput()
       assert.equal(output.push(result.stdout).cwd, realpathSync(join(root, '项目 files')))
+      if (shell === 'fish') {
+        const privilege = process.geteuid?.() === 0 ? ';eizhuPrivilege=root' : ''
+        assert.ok(result.stdout.includes('\x1b]133;A' + privilege + '\x07'), result.stdout.toString())
+      }
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -147,10 +151,12 @@ for (const shell of ['bash', 'zsh']) {
         return
       }
     }
-    assert.match(output, /\x1b\]133;A\x07TEST> \x1b\]133;B\x07/)
+    const privilege = process.geteuid?.() === 0 ? ';eizhuPrivilege=root' : ''
+    const start = '\x1b]133;A' + privilege + '\x07'
+    assert.ok(output.includes(start + 'TEST> \x1b]133;B\x07'), output)
     assert.match(output, /\x1b\]133;C\x07PAYLOAD/)
     // Reinstalling the hook must not nest prompt wrappers or change command status.
-    assert.ok(!output.includes('\x1b]133;A\x07\x1b]133;A\x07'))
+    assert.ok(!output.includes(start + start))
     assert.match(output, /LAST_STATUS=1\r?\n/)
   })
 }

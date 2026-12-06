@@ -35,9 +35,9 @@ export const LOCAL_SERVER: SftpServer = {
 
 /** Parent directory of an absolute path. `/a/b` → `/a`, `/a` → `/`, `/` → `/`. */
 export function parentPath(path: string): string {
-  if (path === '/' || path === '') return '/'
-  const idx = path.lastIndexOf('/')
-  return idx <= 0 ? '/' : path.slice(0, idx)
+  const directory = path.replace(/\/+$/, '')
+  const idx = directory.lastIndexOf('/')
+  return idx <= 0 ? '/' : directory.slice(0, idx)
 }
 
 export interface TreeNode {
@@ -257,7 +257,7 @@ export interface SftpStore {
   dragSession: SftpDragSession | null
   dropTarget: SftpDropTarget | null
   pendingDirectoryDrop: PendingDirectoryDrop | null
-  /** 桌面端（Electron）外部文件拖入悬停目标：onDragDropEvent 驱动（浏览器走 HTML5 由组件局部状态处理）。 */
+  /** 桌面外部文件拖入的悬停目标。 */
   externalHover: { target: SftpDropTarget; count: number } | null
   pendingHostKey: PendingSftpHostKey | null
 
@@ -288,9 +288,13 @@ export interface SftpStore {
   setDropTarget: (target: SftpDropTarget | null) => void
   cancelDrag: () => void
   commitDrop: (copyModifier: boolean) => Promise<boolean>
-  importExternalPaths: (sourceSessionId: string, paths: string[], target: SftpDropTarget) => Promise<void>
+  importExternalPaths: (
+    paths: string[],
+    target: Pick<SftpDropTarget, 'sessionId' | 'destDir'>,
+    owner?: Pick<SftpDropTarget, 'pane' | 'tabId'>,
+  ) => Promise<TransferTask[]>
+  downloadToLocal: (sessionId: string, paths: string[]) => Promise<boolean>
   uploadExternalFiles: (files: File[], target: SftpDropTarget) => Promise<void>
-  /** 桌面端外部文件拖入悬停（原生文件拖放 驱动）。 */
   setExternalHover: (target: SftpDropTarget | null, count: number) => void
   resolveDirectoryDrop: (mode: DirectoryTransferMode | null) => Promise<void>
   moveEntries: (pane: PaneSide, paths: string[], destDir: string) => Promise<void>
@@ -411,6 +415,21 @@ export function createSftpStore(options: SftpStoreOptions = {}): SftpStoreApi {
   const generation = workspaceGeneration()
   const includeLocalTab = options.includeLocalTab ?? true
   const initialLocalTab = includeLocalTab ? makeTab(LOCAL_SERVER) : null
+  const ensureLocalSession = async () => {
+    const localTab = () => {
+      const state = api.getState()
+      for (const pane of ['left', 'right'] as const) {
+        const tab = tabsOf(state, pane).tabs.find((tab) => tab.server.id === LOCAL_SERVER.id && tab.sessionId && !tab.connectionLost)
+        if (tab?.sessionId) return { sessionId: tab.sessionId, pane, tabId: tab.id }
+      }
+    }
+    if (disposed || generation !== workspaceGeneration()) return
+    if (!localTab()) await api.getState().connectServer('left', LOCAL_SERVER)
+    if (disposed || generation !== workspaceGeneration()) return
+    const local = localTab()
+    if (!local) throw new Error('本机文件会话连接失败')
+    return local
+  }
 
   const api = createStore<SftpStore>((set, get) => ({
     dispose: () => {
@@ -420,7 +439,7 @@ export function createSftpStore(options: SftpStoreOptions = {}): SftpStoreApi {
       transferTimer = undefined
       transferTargets.clear()
       const sessions = new Set([...get().leftTabs, ...get().rightTabs].flatMap((tab) => tab.sessionId ? [tab.sessionId] : []))
-      set({ leftTabs: [], rightTabs: [], activeLeftTabId: '', activeRightTabId: '', pendingAuth: null, pendingHostKey: null })
+      set({ leftTabs: [], rightTabs: [], activeLeftTabId: '', activeRightTabId: '', pendingAuth: null, pendingHostKey: null, externalHover: null })
       disposal = Promise.allSettled([
         ...[...sessions].map((id) => sftpApi.closeSession(id).catch((cause: unknown) => {
           const error = cause as { code?: string; error?: { code?: string } }
@@ -711,17 +730,28 @@ export function createSftpStore(options: SftpStoreOptions = {}): SftpStoreApi {
       return true
     },
 
-    importExternalPaths: async (sourceSessionId, paths, target) => {
-      await runTransfer(get, set, {
-        sourceSessionId,
-        targetSessionId: target.sessionId,
-        paths,
-        destDir: target.destDir,
-        targetPane: target.pane,
-        targetTabId: target.tabId,
-        direction: 'upload',
-        directoryMode: 'preserve',
-      })
+    importExternalPaths: async (paths, target, owner) => {
+      const local = await ensureLocalSession()
+      if (!local) return []
+      const { tasks } = await sftpApi.transfer(local.sessionId, target.sessionId, paths, target.destDir, 'ask', 'preserve', true)
+      if (disposed || generation !== workspaceGeneration()) return []
+      if (!tasks?.length) throw new Error('未能创建上传任务')
+      get().acceptTransferTasks(tasks, owner)
+      return tasks
+    },
+
+    downloadToLocal: async (sessionId, paths) => {
+      try {
+        const local = await ensureLocalSession()
+        if (!local) return false
+        const { tasks } = await sftpApi.downloadToLocal(sessionId, local.sessionId, paths)
+        if (disposed || generation !== workspaceGeneration()) return false
+        get().acceptTransferTasks(tasks, local)
+        return tasks.length > 0
+      } catch (cause) {
+        if (!disposed && generation === workspaceGeneration()) toast.error(normalizeCommandError(cause).message)
+        return false
+      }
     },
 
     uploadExternalFiles: async (files, target) => {

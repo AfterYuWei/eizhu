@@ -151,6 +151,7 @@ class Actor implements LiveActor {
   events = { opened: 0, closed: 0, hints: 0 }
   faults = {
     forceMe401: false,
+    forceEvent401: false,
     dropRefresh: false,
     dropPush: false,
     pushCount: 0,
@@ -237,6 +238,10 @@ class Actor implements LiveActor {
     return response
   }
   private eventsTransport: EventStream = async (authorization, signal, consume) => {
+    if (this.faults.forceEvent401) {
+      this.faults.forceEvent401 = false
+      throw new DesktopError({ code: 'ACCOUNT_NOT_LOGGED_IN', message: '验收注入通知访问令牌失效' })
+    }
     this.events.opened++
     const parser = new SseHints(() => this.events.hints++)
     try {
