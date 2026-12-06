@@ -795,22 +795,6 @@
 }
 .ai-quote-preview { margin-left: 6px; color: var(--fg-3); font-family: monospace; }
 .ai-inspector .ai-composer .ai-terminal-quote textarea { max-height: 80px; font-family: monospace; font-size: 12px; }
-.ai-round-results {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--surface-app);
-  color: var(--fg-2);
-  font-size: 12px;
-}
-.ai-result-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-.ai-result-heading > span:last-child { flex-shrink: 0; }
-.ai-result-heading [data-attention='true'] { color: var(--yellow); }
-.ai-result-heading > span:first-child,
-.ai-round-results li, .ai-round-results > code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-round-results > code { margin-top: 4px; }
-.ai-round-results ul { margin: 0; padding: 0; list-style: none; }
-.ai-round-results ul:not(:first-child) { margin-top: 4px; }
 .desktop-shell .ai-inspector .ai-approval-footer {
   display: flex;
   flex-shrink: 0;

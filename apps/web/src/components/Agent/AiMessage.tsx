@@ -8,7 +8,7 @@ import { AiIcon } from '@/lib/serverIcons'
 import { writeClipboardText } from '@/lib/clipboard'
 import { ShellIconButton } from '@/components/Layout/ShellControls'
 import { AiCodeBlock } from './AiCodeBlock'
-import { AiRoundResults, AiToolRecords } from './AiToolRecords'
+import { AiToolRecords } from './AiToolRecords'
 export function AiMessage({
   messages,
   targets = [],
@@ -157,7 +157,6 @@ export function AiMessage({
           )
         })}
       </div>
-      {!busy && completedAt !== undefined && <AiRoundResults calls={messages.flatMap((item) => item.tool ? [item.tool] : [])} />}
       {reply && !busy && (
         <div className="ai-reply-actions">
           <ShellIconButton

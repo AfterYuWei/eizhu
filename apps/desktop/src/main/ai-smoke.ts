@@ -506,7 +506,8 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     assert.equal(await js("return document.querySelectorAll('.ai-message.is-assistant').length"), 2)
     assert.equal(await js("return document.querySelectorAll('[aria-label=复制回复]').length"), 2)
     assert.equal(completed.messages.filter((m) => m.role === 'user' && m.text === '合成验收：本轮结束后发送补充').length, 1)
-    assert.match(await js<string>("return document.querySelector('.ai-round-results')?.textContent"), /退出码 3/)
+    assert.ok(await js("return [...document.querySelectorAll('.ai-tool-records > summary')].some(s=>s.textContent.includes('退出码 3'))"))
+    assert.equal(await js(`return !!document.querySelector('[aria-label="本轮结果"]')`), false)
     assert.ok(
       completed.messages.some(
         (m) => m.tool?.name === 'terminal_execute' && JSON.stringify(m.tool.result).includes('你好'),

@@ -577,7 +577,8 @@ it('keeps a queued message through approval and submits it once after the origin
   expect(api.ai.send).toHaveBeenCalledWith({ conversationId: 'chat', sessionId: 'a', text: '只查五分钟',
     after: { messageId: 'u', revision: 4 }, attachments: [] })
   expect(host.querySelector<HTMLTextAreaElement>('[aria-label="AI需求"]')?.value).toBe('另一条还没发送的草稿')
-  expect(host.querySelector('.ai-round-results')?.textContent).toContain('退出码 3')
+  expect(host.querySelector('.ai-tool-records > summary')?.textContent).toContain('退出码 3')
+  expect(host.querySelector('[aria-label="本轮结果"]')).toBeNull()
 })
 
 it('waits for an edit to be saved when the current turn completes during editing', async () => {

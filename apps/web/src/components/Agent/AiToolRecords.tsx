@@ -22,43 +22,6 @@ function exitCodeOf(call: AiToolCall) {
   return call.state === 'completed' && typeof code === 'number' ? code : undefined
 }
 
-export function AiRoundResults({ calls }: { calls: AiToolCall[] }) {
-  const command = calls.findLast((call) => exitCodeOf(call) !== undefined)
-  const result = command && resultOf(command)
-  const output = [result?.stderr, result?.stdout, result?.excerpt].find(
-    (value): value is string => typeof value === 'string' && Boolean(value.trim()),
-  )?.trim().split('\n')[0]
-  const files = calls.flatMap((call) => {
-    if (call.state !== 'completed' || typeof call.args.path !== 'string') return []
-    switch (call.name) {
-      case 'file_write':
-      case 'file_edit':
-      case 'file_mkdir':
-        return [aiToolTitle(call)]
-      case 'file_rename':
-        return [`${aiToolTitle(call)} → ${call.args.newPath}`]
-      case 'file_delete': {
-        const failed = resultOf(call)?.failed
-        return [typeof failed === 'number' && failed > 0 ? `${aiToolTitle(call)}（${failed} 项失败）` : aiToolTitle(call)]
-      }
-      default:
-        return []
-    }
-  })
-  if (!command && !files.length) return null
-  return <section className="ai-round-results" aria-label="本轮结果">
-    {command && <div className="ai-result-heading">
-      <span title={aiToolTitle(command)}>{aiToolTitle(command)}</span>
-      <span data-attention={exitCodeOf(command) !== 0}>退出码 {exitCodeOf(command)}</span>
-    </div>}
-    {output && <code title={output.slice(0, 240)}>{output.slice(0, 240)}</code>}
-    {files.length > 0 && <ul>
-      {files.slice(0, 3).map((file, index) => <li key={`${index}:${file}`} title={file}>{file}</li>)}
-      {files.length > 3 && <li>另有 {files.length - 3} 项，见执行记录</li>}
-    </ul>}
-  </section>
-}
-
 function AiToolRecord({
   call,
   target,
