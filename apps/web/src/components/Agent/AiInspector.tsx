@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Square, History, ChevronDown, Settings2, ArrowUp, FileText, TriangleAlert, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Plus, Square, History, ChevronDown, Settings2, ArrowUp, ArrowDown, FileText, TriangleAlert, X, Pencil, Search, SquareTerminal } from 'lucide-react'
 import type {
   AiConversation,
   AiBackend,
@@ -19,6 +19,7 @@ import { useAccountStore } from '@/store/account'
 import { terminalActions } from '@/lib/terminalActions'
 import { workspaceGeneration } from '@/lib/workspaceScope'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import {
   Dialog,
@@ -29,6 +30,16 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { InlineError } from '@/components/ui/inline-error'
 import { Loading } from '@/components/ui/loading'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -44,6 +55,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { AiMessage } from './AiMessage'
 import { AiApproval } from './AiApproval'
+import { aiToolTitle } from './aiToolTitle'
 import './ai.css'
 const permissionModes = [
   {
@@ -70,7 +82,27 @@ const permissionModes = [
 ] as const
 const ConfirmationIcon = AI_PERMISSION_ICONS.confirm
 
-type Draft = { text: string; attachments: Array<{ name: string; content: string }> }
+type Draft = { text: string; attachments: Array<{ name: string; content: string }>; quote?: string }
+type QueuedPrompt = {
+  conversationId: string
+  sessionId: string
+  messageId: string
+  revision: number
+  draft: Draft
+  state: 'queued' | 'draft'
+}
+const emptyDraft: Draft = { text: '', attachments: [] }
+const quoteLimit = 16384
+
+function draftAttachments(draft: Draft) {
+  const attachments = draft.quote?.trim()
+    ? [...draft.attachments, { name: '终端引用', content: draft.quote }]
+    : draft.attachments
+  if (attachments.length > 8) throw new Error('最多添加8个附件和引用')
+  if (attachments.reduce((bytes, attachment) => bytes + new TextEncoder().encode(attachment.content).length, 0) > 131072)
+    throw new Error('附件和引用总大小不能超过128KiB')
+  return attachments
+}
 export function AiInspector({
   tabId,
   open,
@@ -93,7 +125,8 @@ export function AiInspector({
   const selectedId = useAiStore((state) => state.selectedByTab[tabId] ?? null)
   const conversation = useAiStore((state) => selectedId ? state.conversations[selectedId] : undefined)
   const settings = useAiStore((state) => state.settings)
-  const { select, put, progress, forget, setSettings } = useAiStore.getState()
+  const terminalQuote = useAiStore((state) => state.terminalQuotes[tabId])
+  const { select, put, progress, forget, setSettings, setTerminalQuote, clearTerminalQuote } = useAiStore.getState()
   const conversationId = conversation?.id
   const boundSession = conversation?.targets[0]?.sessionId
   const binding = conversation && sessionId && boundSession === sessionId
@@ -106,22 +139,55 @@ export function AiInspector({
   const [newBackend, setNewBackend] = useState<AiBackend | null>(null)
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
   const key = selectedId ?? 'new'
-  const draft = drafts[key] ?? { text: '', attachments: [] }
+  const draft = drafts[key] ?? emptyDraft
+  const hasDraft = Boolean(draft.text.trim() || draft.quote?.trim() || draft.attachments.length)
+  const [queuedByChat, setQueuedByChat] = useState<Record<string, QueuedPrompt | undefined>>({})
+  const queued = queuedByChat[key]
+  const [queueEdit, setQueueEdit] = useState<{ conversationId: string; text: string }>()
+  const editing = queueEdit?.conversationId === key ? queueEdit : undefined
+  const setQueue = useCallback((id: string, next?: QueuedPrompt) => setQueuedByChat((current) => {
+    const entries = { ...current }
+    if (next) entries[id] = next
+    else delete entries[id]
+    return entries
+  }), [])
+  const restoreQueuedDraft = useCallback((entry: QueuedPrompt, text?: string) => {
+    const draft = text === undefined ? entry.draft : { ...entry.draft, text }
+    setQueue(entry.conversationId, { ...entry, draft, state: 'draft' })
+    setQueueEdit((current) => current?.conversationId === entry.conversationId ? undefined : current)
+  }, [setQueue])
+  const [queueNotice, setQueueNotice] = useState<{ conversationId: string; text: string }>()
+  const sendingQueued = useRef<QueuedPrompt | undefined>(undefined)
+  const input = useRef<HTMLTextAreaElement>(null)
   const [problem, setProblem] = useState<{ message: string; code?: string; sessionId?: string }>()
   const [loading, setLoading] = useState(false)
   const [history, setHistory] = useState<AiHistoryItem[] | null>(null)
-  const [legacy, setLegacy] = useState<AiHistoryItem[] | null>(null)
-  const [legacyChat, setLegacyChat] = useState<AiConversation>()
   const [historyError, setHistoryError] = useState('')
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historyDeletion, setHistoryDeletion] = useState<AiHistoryItem>()
+  const deletingHistory = useRef(false)
+  const historySearch = useRef<HTMLInputElement>(null)
+  const historyList = useRef<HTMLDivElement>(null)
+  const searchTerm = historyQuery.trim().toLocaleLowerCase()
+  const matchingHistory = searchTerm
+    ? history?.filter(({ title }) => title.toLocaleLowerCase().includes(searchTerm))
+    : history
+  const [selectedTerminalText, setSelectedTerminalText] = useState('')
   const [pickerBoundary, setPickerBoundary] = useState<HTMLElement | null>(null)
   const messages = useRef<HTMLDivElement>(null),
     follow = useRef(true)
-  const pending = conversation?.messages.findLast((m) => m.tool?.state === 'pending')?.tool
+  const [atLatest, setAtLatest] = useState(true)
+  const pending = conversation?.status === 'awaiting_confirmation'
+    ? conversation.messages.findLast((m) => m.tool?.state === 'pending')?.tool
+    : undefined
+  const activeCall = pending ?? conversation?.messages.findLast((m) => m.tool?.state === 'running')?.tool
+  const latestRequest = conversation?.messages.findLast((m) => m.role === 'user')
   const busy =
     conversation?.status === 'thinking' ||
     conversation?.status === 'executing' ||
     conversation?.status === 'awaiting_confirmation'
   const runningJob = conversation?.jobs.some((job) => job.status === 'running')
+  const configurationLocked = loading || busy || runningJob
   const turns = useMemo(() => {
     const groups: Array<{
       id: string
@@ -162,7 +228,7 @@ export function AiInspector({
         : latestMessage?.role === 'assistant' && latestMessage.text
           ? '正在回复…'
           : '正在思考…'
-  const update = (value: Partial<Draft>) => setDrafts((s) => ({ ...s, [key]: { ...draft, ...value } }))
+  const update = (value: Partial<Draft>) => setDrafts((s) => ({ ...s, [key]: { ...(s[key] ?? emptyDraft), ...value } }))
   const inspector = useRef<HTMLElement>(null)
   const positionPicker = () => setPickerBoundary(inspector.current)
   const act = useCallback(
@@ -185,6 +251,15 @@ export function AiInspector({
     },
     [],
   )
+  useEffect(() => {
+    if (!terminalQuote) return
+    clearTerminalQuote(tabId)
+    if (terminalQuote.sessionId !== sessionId || !connected) return
+    const quote = terminalQuote.text.slice(0, quoteLimit).replace(/[\uD800-\uDBFF]$/, '')
+    setDrafts((current) => ({ ...current, [key]: { ...(current[key] ?? emptyDraft), quote } }))
+    if (quote.length < terminalQuote.text.length) setError('终端引用过长，已保留前 16,384 个字符，请核对后发送')
+    if (open) input.current?.focus()
+  }, [terminalQuote, clearTerminalQuote, tabId, sessionId, connected, key, setError, open])
   useEffect(() => {
     if (!window.eizhu || !conversationId || !sessionId || !boundSession) return
     let live = true
@@ -218,9 +293,13 @@ export function AiInspector({
         .ai.settings()
         .then(setSettings, (e) => setError(e.message))
   }, [open, setSettings, setError])
-  useEffect(() => {
-    if (follow.current && messages.current) messages.current.scrollTop = messages.current.scrollHeight
-  }, [conversation?.messages, conversation?.status])
+  useLayoutEffect(() => {
+    follow.current = true
+    setAtLatest(true)
+  }, [conversationId])
+  useLayoutEffect(() => {
+    if (open && follow.current && messages.current) messages.current.scrollTop = messages.current.scrollHeight
+  }, [open, conversationId, conversation?.messages, conversation?.status])
   const refreshAgents = useCallback(async () => {
     if (!window.eizhu || !settings?.enabled) return
     const generation = workspaceGeneration()
@@ -287,6 +366,48 @@ export function AiInspector({
   const agent = agents.find((a) => a.value === agentKey)
   const model = backend?.model || agent?.backend.model || ''
   const ready = Boolean(agent && agent.models.some((m) => m.id === model))
+  useEffect(() => {
+    if (!queued || sendingQueued.current === queued || terminalQuote) return
+    if (queued.state === 'draft') {
+      if (!hasDraft && !editing) {
+        setDrafts((current) => ({ ...current, [key]: queued.draft }))
+        setQueue(key)
+      }
+      return
+    }
+    const keepDraft = (text: string) => {
+      restoreQueuedDraft(queued, editing?.text)
+      setQueueNotice({ conversationId: queued.conversationId, text })
+    }
+    if (!connected || sessionId !== queued.sessionId ||
+      conversation?.revision !== queued.revision || latestRequest?.id !== queued.messageId || latestRequest.stopped ||
+      settings?.enabled === false || conversation.status === 'paused' || conversation.status === 'error') {
+      keepDraft('补充已保留为草稿')
+      return
+    }
+    if (busy || loading) return
+    if (!ready || latestRequest.completedAt === undefined || unknown) {
+      keepDraft('补充已保留为草稿')
+      return
+    }
+    if (editing) return
+    sendingQueued.current = queued
+    void act(async () => {
+      const generation = workspaceGeneration()
+      await bridge().ai.send({
+        conversationId: queued.conversationId, sessionId: queued.sessionId,
+        after: { messageId: queued.messageId, revision: queued.revision },
+        text: queued.draft.text.trim(), attachments: draftAttachments(queued.draft),
+      })
+      if (generation === workspaceGeneration()) setQueue(queued.conversationId)
+    }, (message) => {
+      if (message) {
+        keepDraft('补充未确认发送，内容已保留')
+        setError(message)
+      }
+    }).finally(() => { sendingQueued.current = undefined })
+  }, [queued, terminalQuote, hasDraft, editing, connected, sessionId, conversation?.revision, conversation?.status,
+    latestRequest, settings?.enabled, busy, loading, ready, unknown, act, key, setError, setQueue, restoreQueuedDraft])
   const changeBackend = (next: AiBackend) =>
     act(async () => {
       if (binding) put(await bridge().ai.backend({ ...binding, backend: next }))
@@ -307,22 +428,19 @@ export function AiInspector({
             name: file.name,
             content: await bridge().document.readText({ reference: file.reference, maxBytes: 65536 }),
           })
-        if (
-          [...draft.attachments, ...additions].reduce(
-            (n, a) => n + new TextEncoder().encode(a.content).length,
-            0,
-          ) > 131072
-        )
-          throw new Error('附件总大小不能超过128KiB')
+        draftAttachments({ ...draft, attachments: [...draft.attachments, ...additions] })
       } finally {
         await Promise.all(selected.map((file) => bridge().document.release({ reference: file.reference })))
       }
       if (generation === workspaceGeneration()) update({ attachments: [...draft.attachments, ...additions] })
     })
-  const send = () =>
+  const send = (restored?: QueuedPrompt) =>
     act(async () => {
-      if (!settings?.enabled || !draft.text.trim() || !agent || !ready || !sessionId || !connected || busy ||
-        (conversation && !binding)) return
+      const outgoing = restored?.draft ?? draft
+      if (!settings?.enabled || !outgoing.text.trim() || !agent || !ready || !sessionId || !connected || busy ||
+        queued?.state === 'queued' || (conversation && !binding)) return
+      const attachments = draftAttachments(outgoing)
+      setQueueNotice(undefined)
       const generation = workspaceGeneration()
       let c = conversation
       if (!c) {
@@ -347,13 +465,53 @@ export function AiInspector({
       const latest = useSessionStore.getState().tabs.find((item) => item.id === tabId)
       if (generation !== workspaceGeneration() || latest?.sessionId !== sessionId || latest?.status !== 'connected') return
       put(next)
-      await bridge().ai.send({ ...request, text: draft.text.trim(), attachments: draft.attachments })
-      if (generation === workspaceGeneration()) setDrafts((current) => ({
+      await bridge().ai.send({ ...request, text: outgoing.text.trim(), attachments })
+      if (generation !== workspaceGeneration()) return
+      if (restored) setQueue(restored.conversationId)
+      else setDrafts((current) => ({
         ...current,
-        [key]: { text: '', attachments: [] },
-        [request.conversationId]: { text: '', attachments: [] },
+        [key]: current[key] === draft ? emptyDraft : (current[key] ?? emptyDraft),
+        [request.conversationId]: current[request.conversationId] === draft
+          ? emptyDraft : (current[request.conversationId] ?? emptyDraft),
       }))
     })
+  const queuePrompt = () => {
+    if (!binding || !connected || !busy || pending || !latestRequest || !conversation || !draft.text.trim() || queued || loading) return
+    try { draftAttachments(draft) } catch (error) {
+      setError(failureOf(error).message)
+      return
+    }
+    setQueueNotice(undefined)
+    setQueue(key, { ...binding, messageId: latestRequest.id, revision: conversation.revision, draft, state: 'queued' })
+    setDrafts((current) => ({ ...current, [key]: emptyDraft }))
+  }
+  const cancel = () => {
+    if (!binding) return
+    if (queued?.state === 'queued') {
+      setQueueNotice({ conversationId: queued.conversationId, text: '补充已保留为草稿' })
+      restoreQueuedDraft(queued, editing?.text)
+    }
+    void act(() => bridge().ai.cancel(binding))
+  }
+  const deleteHistory = () => {
+    if (!historyDeletion || !sessionId || deletingHistory.current) return
+    const { id } = historyDeletion
+    if (selectedId === id && (busy || runningJob)) return
+    deletingHistory.current = true
+    void act(async () => {
+      await bridge().ai.remove({ conversationId: id, sessionId })
+      if (selectedId === id) setNewPermission('confirm')
+      forget(id)
+      setQueue(id)
+      setQueueEdit((current) => current?.conversationId === id ? undefined : current)
+      setHistory((current) => current?.filter((row) => row.id !== id) ?? null)
+      setDrafts((current) => {
+        const next = { ...current }
+        delete next[id]
+        return next
+      })
+    }, setHistoryError).finally(() => { deletingHistory.current = false })
+  }
   const showTerminal = () => terminalActions(tabId)?.focus()
   const reconnect = async () => { await terminalActions(tabId)?.reconnect() }
   const showSettings = () => setSettingsPage('ai')
@@ -432,11 +590,11 @@ export function AiInspector({
             onOpenChange={(value) => {
               if (!value) {
                 setHistory(null)
-                setLegacy(null)
-                setLegacyChat(undefined)
+                setHistoryDeletion(undefined)
                 return
               }
               if (!sessionId) return
+              setHistoryQuery('')
               setHistory([])
               void act(async () => {
                 const rows = await bridge().ai.history({ sessionId })
@@ -449,36 +607,56 @@ export function AiInspector({
                 <History size={15} />
               </ShellIconButton>
             </DialogTrigger>
-            <DialogContent className="ai-history-dialog" showCloseButton={false}>
+            <DialogContent className="ai-history-dialog" showCloseButton={false} onOpenAutoFocus={(event) => {
+              if (!historySearch.current) return
+              event.preventDefault()
+              historySearch.current.focus()
+            }}>
               <DialogHeader className="ai-history-heading">
                 <div>
-                  <DialogTitle>{legacy ? '旧版对话记录' : (tab?.profileName ?? '当前主机') + ' · 对话历史'}</DialogTitle>
-                  <DialogDescription>{legacy ? '旧版记录的主机归属无法确认，可只读查看。' : '选择一条对话，继续在此主机使用。'}</DialogDescription>
+                  <DialogTitle>{tab?.profileName ?? '当前主机'} · 对话历史</DialogTitle>
+                  <DialogDescription className="sr-only">搜索或打开此主机上的对话。</DialogDescription>
                 </div>
                 <DialogClose asChild>
                   <ShellIconButton label="关闭对话历史"><X size={16} /></ShellIconButton>
                 </DialogClose>
               </DialogHeader>
-              <div className="ai-history-list">
-                {legacyChat ? legacyChat.messages.map((message) => (
-                  <AiMessage key={message.id} messages={[message]} targets={legacyChat.targets} onError={setHistoryError} />
-                )) : (legacy ?? history)?.map((h) => {
+              <div className="ai-history-search">
+                <Search size={16} aria-hidden="true" />
+                <Input ref={historySearch} type="search" aria-label="搜索对话标题" placeholder="搜索对话标题…"
+                  value={historyQuery} onChange={(e) => setHistoryQuery(e.target.value)} onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || (e.key !== 'ArrowDown' && e.key !== 'Enter')) return
+                    const first = historyList.current?.querySelector<HTMLButtonElement>('.ai-history-open:not(:disabled)')
+                    if (!first) return
+                    e.preventDefault()
+                    if (e.key === 'ArrowDown') first.focus()
+                    else first.click()
+                  }} />
+              </div>
+              <div className="ai-history-list" ref={historyList} onKeyDown={(e) => {
+                if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+                const buttons = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('.ai-history-open:not(:disabled)')]
+                const index = buttons.findIndex((button) => button === e.target)
+                if (index < 0) return
+                e.preventDefault()
+                if (e.key === 'ArrowDown') buttons[index + 1]?.focus()
+                else (buttons[index - 1] ?? historySearch.current)?.focus()
+              }}>
+                {matchingHistory?.map((h) => {
                   const otherTab = h.activeSessionId && h.activeSessionId !== sessionId
                     ? useSessionStore.getState().tabs.find((item) => item.sessionId === h.activeSessionId)
                     : undefined
                   const elsewhere = Boolean(h.activeSessionId && h.activeSessionId !== sessionId)
+                  const current = selectedId === h.id
                   return (
                     <div className="ai-history-row" key={h.id} data-conversation-id={h.id}>
                       <Button
+                        className="ai-history-open"
                         variant="ghost"
-                        disabled={loading || (!legacy && (elsewhere ? !otherTab : !connected || busy || runningJob))}
+                        disabled={loading || (elsewhere ? !otherTab : !connected || busy || runningJob)}
                         aria-label={'打开对话：' + h.title}
-                        aria-current={!legacy && selectedId === h.id ? 'true' : undefined}
+                        aria-current={current ? 'true' : undefined}
                         onClick={() => void act(async () => {
-                          if (legacy) {
-                            setLegacyChat(await bridge().ai.legacyRead({ conversationId: h.id }))
-                            return
-                          }
                           if (otherTab) {
                             onOpenTab?.(otherTab.id)
                             setHistory(null)
@@ -511,43 +689,43 @@ export function AiInspector({
                           setHistory(null)
                         }, setHistoryError)}
                       >
-                        <span>{h.title}</span>
-                        <small>{elsewhere ? '在另一标签页使用' : new Date(h.updatedAt).toLocaleString('zh-CN')}</small>
+                        <span title={h.title}>{h.title}</span>
+                        <small>{current ? '当前对话' : elsewhere ? '在另一标签页使用' : new Date(h.updatedAt).toLocaleString('zh-CN')}</small>
                       </Button>
-                      {!legacy && <ShellIconButton
+                      <ShellIconButton
                         label={'删除对话：' + h.title}
                         className="ai-history-delete"
-                        disabled={loading || elsewhere}
-                        onClick={() => void act(async () => {
-                          if (!sessionId) return
-                          await bridge().ai.remove({ conversationId: h.id, sessionId })
-                          if (selectedId === h.id) setNewPermission('confirm')
-                          forget(h.id)
-                          setHistory((current) => current?.filter((row) => row.id !== h.id) ?? null)
-                          setDrafts((current) => {
-                            const next = { ...current }
-                            delete next[h.id]
-                            return next
-                          })
-                        }, setHistoryError)}
-                      ><AiDeleteIcon size={16} /></ShellIconButton>}
+                        disabled={loading || elsewhere || (current && (busy || runningJob))}
+                        onClick={() => setHistoryDeletion(h)}
+                      ><AiDeleteIcon size={16} /></ShellIconButton>
                     </div>
                   )
                 })}
-                {loading && !(legacy ?? history)?.length && <Loading />}
-                {!loading && !(legacy ?? history)?.length && !historyError && (
-                  <p className="ai-history-empty">暂无历史对话</p>
+                {loading && !history?.length && <Loading />}
+                {!loading && !matchingHistory?.length && !historyError && (
+                  <p className="ai-history-empty" role="status">{historyQuery.trim() ? '没有匹配的对话' : '暂无历史对话'}</p>
                 )}
               </div>
               <InlineError message={historyError} />
-              <Button variant="ghost" className="ai-history-legacy" disabled={loading} onClick={() => {
-                setHistoryError('')
-                if (legacyChat) setLegacyChat(undefined)
-                else if (legacy) setLegacy(null)
-                else void act(async () => setLegacy(await bridge().ai.legacyHistory()), setHistoryError)
-              }}>{legacyChat ? '返回旧版列表' : legacy ? '返回主机历史' : '查看旧版记录'}</Button>
             </DialogContent>
           </Dialog>
+          <AlertDialog open={open && history !== null && Boolean(historyDeletion)} onOpenChange={(value) => {
+            if (!value) setHistoryDeletion(undefined)
+          }}>
+            <AlertDialogContent onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              historySearch.current?.focus()
+            }}>
+              <AlertDialogHeader>
+                <AlertDialogTitle>删除对话？</AlertDialogTitle>
+                <AlertDialogDescription>删除「{historyDeletion?.title}」及其本地记录。此操作无法撤销。</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>取消</AlertDialogCancel>
+                <AlertDialogAction className="bg-destructive text-white hover:bg-destructive/90" onClick={deleteHistory}>删除</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
           <ShellIconButton label="AI设置" onClick={() => setSettingsPage('ai')}>
             <Settings2 size={15} />
           </ShellIconButton>
@@ -557,9 +735,13 @@ export function AiInspector({
         <div
           className="ai-messages"
           ref={messages}
-          onScroll={() => {
-            const el = messages.current
-            if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+          role="region"
+          aria-label="对话消息"
+          tabIndex={0}
+          onScroll={({ currentTarget }) => {
+            if (!open) return
+            follow.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight < 80
+            setAtLatest(follow.current)
           }}
         >
           {!conversation?.messages.length && (
@@ -581,6 +763,19 @@ export function AiInspector({
             />
           ))}
         </div>
+        {!atLatest && open && (
+          <Button type="button" variant="outline" size="icon-sm" className="ai-jump-latest"
+            aria-label="回到最新消息" title="回到最新消息" onClick={({ currentTarget }) => {
+              const transcript = messages.current
+              if (!transcript) return
+              if (document.activeElement === currentTarget) transcript.focus({ preventScroll: true })
+              follow.current = true
+              transcript.scrollTop = transcript.scrollHeight
+              setAtLatest(true)
+            }}>
+            <ArrowDown size={16} />
+          </Button>
+        )}
       </div>
       {busy && (
         <div className="ai-response-status" role="status" aria-live="polite" aria-atomic="true">
@@ -591,7 +786,7 @@ export function AiInspector({
               <Loading inline />
             )}
           </span>
-          <span>{activity}</span>
+          <span title={activeCall && aiToolTitle(activeCall)}>{activity}{activeCall && ` · ${aiToolTitle(activeCall)}`}</span>
         </div>
       )}
       {conversation && binding && runningJob && (
@@ -623,7 +818,7 @@ export function AiInspector({
             size="sm"
             variant="ghost"
             disabled={loading}
-            onClick={() => void act(() => bridge().ai.cancel(binding))}
+            onClick={cancel}
           >
             停止Agent及全部任务
           </Button>
@@ -641,8 +836,52 @@ export function AiInspector({
           </Button>}
         </div>
       )}
-      <div className="ai-composer">
-        {pending && conversation ? (
+      {queued && (
+        <section className="ai-queued-message" aria-label={queued.state === 'queued' ? '待发送消息' : '未发送消息'}>
+          <div className="ai-queued-message-row">
+            <span className="ai-queued-label" title={queued.state === 'queued' ? '本轮结束后发送' : undefined}>
+              {queued.state === 'queued' ? '待发送' : '未发送'}
+            </span>
+            <span className="ai-queued-text" title={queued.draft.text}>{queued.draft.text}</span>
+            {(queued.draft.attachments.length > 0 || queued.draft.quote?.trim()) && (
+              <span className="ai-queued-attachments" title="含附件或终端引用"><FileText size={12} aria-label="含附件或终端引用" /></span>
+            )}
+            {!pending && !editing && (
+              <ShellIconButton label="编辑待发送消息" disabled={loading}
+                onClick={() => setQueueEdit({ conversationId: key, text: queued.draft.text })}>
+                <Pencil size={13} />
+              </ShellIconButton>
+            )}
+            {queued.state === 'draft' && !busy && !editing && (
+              <ShellIconButton label="发送这条消息" disabled={loading || !connected || !binding || !ready || !settings?.enabled || !queued.draft.text.trim()}
+                onClick={() => void send(queued)}><ArrowUp size={14} /></ShellIconButton>
+            )}
+            <ShellIconButton label={queued.state === 'queued' ? '撤回排队' : '移除未发送消息'} disabled={loading}
+              onClick={() => {
+                if (queued.state === 'queued') restoreQueuedDraft(queued, editing?.text)
+                else {
+                  setQueue(key)
+                  setQueueEdit(undefined)
+                }
+              }}><X size={14} /></ShellIconButton>
+          </div>
+          {editing && !pending && (
+            <div className="ai-queued-edit">
+              <Textarea aria-label="待发送消息正文" value={editing.text} maxLength={16384} rows={3} autoFocus
+                onChange={(e) => setQueueEdit({ conversationId: key, text: e.target.value })} />
+              <div className="ai-inline-actions">
+                <Button size="sm" variant="ghost" onClick={() => setQueueEdit(undefined)}>取消</Button>
+                <Button size="sm" disabled={!editing.text.trim()} onClick={() => {
+                  setQueue(key, { ...queued, draft: { ...queued.draft, text: editing.text.trim() } })
+                  setQueueEdit(undefined)
+                }}>{queued.state === 'queued' && !busy ? '保存并发送' : '保存'}</Button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+      {pending && conversation ? (
+        <div className="ai-approval-dock">
           <AiApproval
             call={pending}
             target={conversation.targets.find((t) => t.sessionId === pending.sessionId)}
@@ -652,56 +891,87 @@ export function AiInspector({
               if (!binding) return
               void act(() => bridge().ai.decide({ ...binding, callId: pending.id, decision, revision: conversation.revision }))
             }}
+            stopDisabled={loading || !binding}
+            onStop={cancel}
             onError={setError}
           />
-        ) : (
-          <>
-            <Textarea
-              aria-label="AI需求"
-              value={draft.text}
-              placeholder="描述要完成的任务…"
-              disabled={loading || busy}
-              onChange={(e) => update({ text: e.target.value })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  if (!busy && !loading && connected) void send()
-                }
-              }}
-            />
-            <div className="ai-attachment-chips">
-              {draft.attachments.map((a, i) => (
-                <Button
-                  key={i}
-                  size="sm"
-                  variant="ghost"
-                  className="ai-attachment-chip"
-                  disabled={busy || loading}
-                  aria-label={'移除附件 ' + a.name}
-                  title={a.name}
-                  onClick={() => update({ attachments: draft.attachments.filter((_, j) => i !== j) })}
-                >
-                  <FileText size={12} />
-                  <span>{a.name}</span>
-                  <X size={12} />
-                </Button>
-              ))}
-            </div>
-          </>
+        </div>
+      ) : <div className="ai-composer">
+        {queueNotice && queueNotice.conversationId === conversationId && (
+          <div className="ai-queue-status" role="status">{queueNotice.text}</div>
         )}
+        {draft.quote !== undefined && (
+          <div className="ai-terminal-quote">
+            <details>
+              <summary>
+                <span>终端引用 · {tab?.profileName}</span>
+                <span className="ai-quote-preview">{draft.quote.trim().split('\n')[0]?.slice(0, 160)}</span>
+              </summary>
+              <Textarea aria-label="终端引用" value={draft.quote} maxLength={quoteLimit} rows={3}
+                disabled={loading} onChange={(e) => update({ quote: e.target.value })} />
+            </details>
+            <ShellIconButton label="移除终端引用" disabled={loading} onClick={() => update({ quote: undefined })}>
+              <X size={13} />
+            </ShellIconButton>
+          </div>
+        )}
+        <Textarea
+          ref={input}
+          aria-label="AI需求"
+          value={draft.text}
+          placeholder={busy ? '补充下一轮的要求…' : '描述要完成的任务…'}
+          maxLength={16384}
+          disabled={loading}
+          onChange={(e) => update({ text: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              if (!loading && connected) {
+                if (busy && ready && settings?.enabled) queuePrompt()
+                else if (!busy) void send()
+              }
+            }
+          }}
+        />
+        <div className="ai-attachment-chips">
+          {draft.attachments.map((a, i) => (
+            <Button
+              key={i}
+              size="sm"
+              variant="ghost"
+              className="ai-attachment-chip"
+              disabled={loading}
+              aria-label={'移除附件 ' + a.name}
+              title={a.name}
+              onClick={() => update({ attachments: draft.attachments.filter((_, j) => i !== j) })}
+            >
+              <FileText size={12} />
+              <span>{a.name}</span>
+              <X size={12} />
+            </Button>
+          ))}
+        </div>
         <div className="ai-composer-actions">
           <div className="ai-inline-actions ai-composer-start">
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={(value) => {
+              setSelectedTerminalText(value && connected ? terminalActions(tabId)?.selection?.() ?? '' : '')
+            }}>
               <DropdownMenuTrigger asChild>
                 <ShellIconButton
-                  label="添加附件"
+                  label="添加上下文"
                   showTooltip={false}
-                  disabled={loading || busy || !settings?.enabled}
+                  disabled={loading || !settings?.enabled}
                 >
                   <Plus size={16} />
                 </ShellIconButton>
               </DropdownMenuTrigger>
               <DropdownMenuContent side="top" align="start">
+                <DropdownMenuItem disabled={!connected || !selectedTerminalText.trim()} onSelect={() => {
+                  if (connected && sessionId) setTerminalQuote(tabId, { sessionId, text: selectedTerminalText })
+                }}>
+                  <SquareTerminal size={14} />
+                  引用终端选区
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void upload()}>
                   <FileText size={14} />
                   上传附件
@@ -718,7 +988,7 @@ export function AiInspector({
                       className="ai-permission-picker"
                       data-permission={mode.value}
                       aria-label={'执行模式：' + mode.label}
-                      disabled={loading || !settings?.enabled}
+                      disabled={configurationLocked || !settings?.enabled}
                     >
                       <mode.Icon size={14} />
                       <span>{mode.short}</span>
@@ -769,7 +1039,7 @@ export function AiInspector({
             </DropdownMenu>
             <Select
               value={agent?.value ?? ''}
-              disabled={loading || !settings?.enabled}
+              disabled={configurationLocked || !settings?.enabled}
               onOpenChange={(open) => {
                 if (open) {
                   positionPicker()
@@ -822,7 +1092,7 @@ export function AiInspector({
           <div className="ai-inline-actions ai-composer-end">
             <Select
               value={ready ? 'model:' + model : ''}
-              disabled={loading || !agent || !settings?.enabled}
+              disabled={configurationLocked || !agent || !settings?.enabled}
               onOpenChange={(open) => {
                 if (open) positionPicker()
               }}
@@ -854,40 +1124,42 @@ export function AiInspector({
                 ))}
               </SelectContent>
             </Select>
-            {busy ? (
+            {busy && (
               <Button
                 className="ai-submit"
                 size="icon"
+                variant={draft.text.trim() && !queued ? 'ghost' : 'default'}
                 aria-label="停止Agent"
                 disabled={loading}
-                onClick={() =>
-                  binding && void act(() => bridge().ai.cancel(binding))
-                }
+                onClick={cancel}
               >
                 <Square size={13} />
               </Button>
-            ) : (
+            )}
+            {(!busy || draft.text.trim()) && (
               <Button
                 className="ai-submit"
                 size="icon"
-                aria-label="发送"
+                aria-label={busy ? '排队发送' : '发送'}
+                title={busy ? '本轮结束后发送' : undefined}
                 disabled={
                   loading ||
                   !settings?.enabled ||
                   !ready ||
                   !draft.text.trim() ||
                   !connected ||
+                  Boolean(queued && (busy || queued.state === 'queued')) ||
                   Boolean(conversation && !binding)
                 }
-                onClick={() => void send()}
+                onClick={busy ? queuePrompt : () => void send()}
               >
                 <ArrowUp size={16} />
-                <span className="sr-only">发送</span>
+                <span className="sr-only">{busy ? '排队发送' : '发送'}</span>
               </Button>
             )}
           </div>
         </div>
-      </div>
+      </div>}
     </aside>
   )
 }

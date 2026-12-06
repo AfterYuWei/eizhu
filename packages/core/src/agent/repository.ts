@@ -38,7 +38,7 @@ const indexSchema = z.array(aiSummarySchema.extend({ host: aiHostSchema.optional
 const storageRequest = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('config.read') }),
   z.strictObject({ kind: z.literal('config.write'), value: storedAiConfigSchema }),
-  z.strictObject({ kind: z.literal('list'), host: aiHostSchema.optional() }),
+  z.strictObject({ kind: z.literal('list'), host: aiHostSchema }),
   z.strictObject({ kind: z.literal('read'), id: z.uuid() }),
   z.strictObject({ kind: z.literal('save'), value: storedAiConversationSchema }),
   z.strictObject({ kind: z.literal('remove'), id: z.uuid() }),

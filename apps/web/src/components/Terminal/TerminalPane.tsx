@@ -1,5 +1,7 @@
 import { registerTerminalActions } from '@/lib/terminalActions';
 import { TerminalFind } from './TerminalFind';
+import { Button } from '@/components/ui/button';
+import { AiIcon } from '@/lib/serverIcons';
 import { ConnectionPicker } from './ConnectionPicker';
 import { useCallback,useEffect,useMemo,useRef,useState,type CSSProperties } from 'react';
 import { useTerminal } from '@/hooks/useTerminal';
@@ -37,8 +39,9 @@ interface TerminalPaneProps {
     };
     isActive: boolean;
     isVisible?: boolean;
+    onAskAi?: (tabId: string, text: string) => void;
 }
-export function TerminalPane({ tab, isActive, isVisible = isActive }: TerminalPaneProps) {
+export function TerminalPane({ tab, isActive, isVisible = isActive, onAskAi }: TerminalPaneProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const pickerInputRef = useRef<HTMLInputElement>(null);
     const { updateTabStatus, updateTabTarget, updateTabCwd, updateTabLatency, markTabError, markTabReconnecting, clearTabError, closeTab, clearTabHostKeyPrompt, } = useSessionStore();
@@ -54,6 +57,7 @@ export function TerminalPane({ tab, isActive, isVisible = isActive }: TerminalPa
     const [connectionError, setConnectionError] = useState('');
     const [connectionErrorCode, setConnectionErrorCode] = useState('');
     const [findOpen, setFindOpen] = useState(false);
+    const [hasSelection, setHasSelection] = useState(false);
     const [dialogStatus, setDialogStatus] = useState<'connecting' | 'connected' | 'error' | 'reconnecting' | 'hostkey'>('connecting');
     const [localStage, setLocalStage] = useState('submitting');
     const [backendStage, setBackendStage] = useState('');
@@ -162,6 +166,14 @@ export function TerminalPane({ tab, isActive, isVisible = isActive }: TerminalPa
         onFontSizeChange: handleFontSizeChange,
         onResize: handleTerminalResize,
     });
+    useEffect(() => {
+        const terminal = getTerminal();
+        if (!terminal || !onAskAi || !isActive || tab.status !== 'connected') return;
+        const updateSelection = () => setHasSelection(Boolean(terminal.getSelection().trim()));
+        updateSelection();
+        const listener = terminal.onSelectionChange(updateSelection);
+        return () => listener.dispose();
+    }, [getTerminal, isActive, onAskAi, tab.status, tab.sessionId]);
     const resetReconnectState = useCallback(() => {
         isReconnectingRef.current = false;
         reconnectRequestPendingRef.current = false;
@@ -613,6 +625,16 @@ export function TerminalPane({ tab, isActive, isVisible = isActive }: TerminalPa
       <div ref={containerRef} className="term-host relative min-h-0 flex-1">
         {false}
       </div>
+      {hasSelection && onAskAi && isActive && !findOpen && !showDialog && tab.status === 'connected' && (
+        <Button className="terminal-ask-ai" variant="outline" size="sm" onPointerDown={(event) => event.preventDefault()}
+          onClick={() => {
+            const terminal = getTerminal();
+            const text = terminal?.getSelection();
+            if (!text?.trim()) return;
+            onAskAi(tab.id, text);
+            terminal?.clearSelection();
+          }}><AiIcon size={14} />交给 AI 分析</Button>
+      )}
 
       {false}
 

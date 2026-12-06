@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { AiTarget, AiToolCall } from '@eizhu/contracts'
 import { AiCodeBlock } from './AiCodeBlock'
+import { aiToolTitle } from './aiToolTitle'
 
 const states = {
   pending: '等待确认',
@@ -12,26 +13,50 @@ const states = {
   expired: '已失效',
   failed: '失败',
 }
-const labels: Record<AiToolCall['name'], string> = {
-  session_info: '查看连接',
-  terminal_read_context: '读取终端',
-  terminal_execute: '执行命令',
-  terminal_start: '启动任务',
-  terminal_poll: '查看任务输出',
-  terminal_stop: '停止任务',
-  file_list: '列出目录',
-  file_stat: '查看文件信息',
-  file_read: '读取文件',
-  file_write: '写入文件',
-  file_edit: '编辑文件',
-  file_mkdir: '新建目录',
-  file_rename: '重命名文件',
-  file_delete: '删除文件',
-  output_read: '读取完整输出',
+function resultOf(call: AiToolCall) {
+  return call.result && typeof call.result === 'object' && !Array.isArray(call.result) ? call.result : undefined
 }
-function titleOf(call: AiToolCall) {
-  if (typeof call.args.purpose === 'string') return call.args.purpose
-  return labels[call.name] + (typeof call.args.path === 'string' ? ' · ' + call.args.path : '')
+
+function exitCodeOf(call: AiToolCall) {
+  const code = resultOf(call)?.exitCode
+  return call.state === 'completed' && typeof code === 'number' ? code : undefined
+}
+
+export function AiRoundResults({ calls }: { calls: AiToolCall[] }) {
+  const command = calls.findLast((call) => exitCodeOf(call) !== undefined)
+  const result = command && resultOf(command)
+  const output = [result?.stderr, result?.stdout, result?.excerpt].find(
+    (value): value is string => typeof value === 'string' && Boolean(value.trim()),
+  )?.trim().split('\n')[0]
+  const files = calls.flatMap((call) => {
+    if (call.state !== 'completed' || typeof call.args.path !== 'string') return []
+    switch (call.name) {
+      case 'file_write':
+      case 'file_edit':
+      case 'file_mkdir':
+        return [aiToolTitle(call)]
+      case 'file_rename':
+        return [`${aiToolTitle(call)} → ${call.args.newPath}`]
+      case 'file_delete': {
+        const failed = resultOf(call)?.failed
+        return [typeof failed === 'number' && failed > 0 ? `${aiToolTitle(call)}（${failed} 项失败）` : aiToolTitle(call)]
+      }
+      default:
+        return []
+    }
+  })
+  if (!command && !files.length) return null
+  return <section className="ai-round-results" aria-label="本轮结果">
+    {command && <div className="ai-result-heading">
+      <span title={aiToolTitle(command)}>{aiToolTitle(command)}</span>
+      <span data-attention={exitCodeOf(command) !== 0}>退出码 {exitCodeOf(command)}</span>
+    </div>}
+    {output && <code title={output.slice(0, 240)}>{output.slice(0, 240)}</code>}
+    {files.length > 0 && <ul>
+      {files.slice(0, 3).map((file, index) => <li key={`${index}:${file}`} title={file}>{file}</li>)}
+      {files.length > 3 && <li>另有 {files.length - 3} 项，见执行记录</li>}
+    </ul>}
+  </section>
 }
 
 function AiToolRecord({
@@ -49,9 +74,8 @@ function AiToolRecord({
   const commandCall = call.name === 'terminal_execute' || call.name === 'terminal_start'
   const command = commandCall && typeof call.args.command === 'string' ? call.args.command : undefined
   const cwd = typeof call.args.cwd === 'string' ? call.args.cwd : undefined
-  const purpose = titleOf(call)
-  const result =
-    call.result && typeof call.result === 'object' && !Array.isArray(call.result) ? call.result : undefined
+  const purpose = aiToolTitle(call)
+  const result = resultOf(call)
   const stdout = typeof result?.stdout === 'string' ? result.stdout : undefined
   const stderr = typeof result?.stderr === 'string' ? result.stderr : undefined
   const content = typeof result?.content === 'string' ? result.content : undefined
@@ -59,7 +83,8 @@ function AiToolRecord({
   const notice = typeof result?.message === 'string' ? result.message : undefined
   const readable =
     stdout !== undefined || stderr !== undefined || content !== undefined || excerpt !== undefined
-  const attention = call.state === 'failed' || call.state === 'unknown'
+  const exitCode = exitCodeOf(call)
+  const attention = call.state === 'failed' || call.state === 'unknown' || (exitCode !== undefined && exitCode !== 0)
   return (
     <details
       className="ai-tool-record"
@@ -73,7 +98,7 @@ function AiToolRecord({
           {purpose}
         </span>
         <span className="ai-command-status" data-attention={attention}>
-          {states[call.state]}
+          {exitCode === undefined ? states[call.state] : `退出码 ${exitCode}`}
         </span>
       </summary>
       <div className="ai-tool-record-content">
@@ -165,13 +190,15 @@ export function AiToolRecords({
   const first = calls[0]
   const active = calls.find((call) => call.state === 'pending' || call.state === 'running')
   const attention = calls.find((call) => call.state === 'failed' || call.state === 'unknown')
-  const state =
-    active?.state ??
-    attention?.state ??
-    calls.find((call) => call.state !== 'completed')?.state ??
-    'completed'
+  const nonzero = calls.find((call) => {
+    const code = exitCodeOf(call)
+    return code !== undefined && code !== 0
+  })
+  const primary = active ?? attention ?? calls.find((call) => call.state !== 'completed') ?? nonzero ?? first
+  const state = primary.state
+  const exitCode = exitCodeOf(primary)
   const single = calls.length === 1
-  const title = single ? titleOf(first) : `执行记录（${calls.length} 项）`
+  const title = single || active ? aiToolTitle(active ?? first) : `执行记录（${calls.length} 项）`
   return (
     <details className={'ai-command ai-tool-records' + (single ? ' is-single' : '')} data-state={state}>
       <summary className="ai-command-summary">
@@ -179,8 +206,8 @@ export function AiToolRecords({
         <span className="ai-command-purpose" title={title}>
           {title}
         </span>
-        <span className="ai-command-status" data-attention={Boolean(attention)}>
-          {states[state]}
+        <span className="ai-command-status" data-attention={Boolean(attention) || (exitCode !== undefined && exitCode !== 0)}>
+          {exitCode !== undefined && (single || exitCode !== 0) ? `退出码 ${exitCode}` : states[state]}
         </span>
       </summary>
       <div className="ai-tool-records-scroll" role="region" aria-label="执行记录，可滚动" tabIndex={0}>

@@ -333,6 +333,9 @@ export class AgentService {
     return {
       handle,
       excerpt: kept.slice(0, 6000) + '\n[中间输出省略]\n' + kept.slice(-6000),
+      ...(data && typeof data === 'object' && !Array.isArray(data) && typeof data.exitCode === 'number'
+        ? { exitCode: data.exitCode }
+        : {}),
       totalChars: content.length,
       truncated: kept.length < content.length,
     }
@@ -876,14 +879,6 @@ export class AgentService {
       }
       case 'ai.cliStatus':
         return this.external?.status((await this.config()).clis) ?? []
-      case 'ai.legacyHistory':
-        return this.storage({ kind: 'list' })
-      case 'ai.legacyRead': {
-        const d = ai['ai.legacyRead'].input.parse(input)
-        const stored = storedAiConversationSchema.parse(await this.storage({ kind: 'read', id: d.conversationId }))
-        if (stored.host) fail('FORBIDDEN', '请从该主机的对话历史打开')
-        return stored.conversation
-      }
       case 'ai.history': {
         const { sessionId } = ai['ai.history'].input.parse(input)
         const host = this.ssh.agentHistoryHost(sessionId)
@@ -1042,6 +1037,21 @@ export class AgentService {
           a = this.owned(d.conversationId, owner, d.sessionId),
           c = a.stored.conversation,
           revision = c.revision
+        const assertQueuedTurn = () => {
+          if (!d.after) return
+          const last = c.messages.findLastIndex((m) => m.role === 'user')
+          const turn = c.messages[last]
+          if (d.after.revision !== c.revision || d.after.messageId !== turn?.id ||
+            c.status !== 'idle' || c.error || turn.completedAt === undefined || turn.stopped ||
+            c.messages.slice(last + 1).some((m) => m.tool?.state === 'unknown'))
+            fail('AI_SCOPE_CHANGED', '上一轮未正常结束或连接授权已变化，请核对后重新发送')
+        }
+        assertQueuedTurn()
+        // The completion notification can arrive while the previous turn is still saving.
+        if (d.after && a.task) {
+          await a.task
+          assertQueuedTurn()
+        }
         if (a.task || this.configuring) fail('AI_BUSY', '请等待当前任务结束')
         const config = await this.config()
         if (!config.enabled) fail('AI_DISABLED', '请先在设置中启用AI助手')
@@ -1050,8 +1060,9 @@ export class AgentService {
         const { target, binding } = await this.ssh.agentTarget(d.sessionId)
         this.owned(d.conversationId, owner, d.sessionId)
         this.sessionReady(d.sessionId, binding)
-        if (a.task || this.configuring || revision !== c.revision || !sameAiHost(a.stored.host, target))
+        if (a.task || this.configuring || revision !== c.revision || a.binding !== binding || !sameAiHost(a.stored.host, target))
           fail('AI_SCOPE_CHANGED', '对话状态已变化，请重新发送')
+        assertQueuedTurn()
         this.guard(a, d.sessionId)
         c.targets = [target]
         if (d.attachments.reduce((n, v) => n + Buffer.byteLength(v.content), 0) > 131072)
@@ -1066,13 +1077,13 @@ export class AgentService {
           config.providers.map((p) => p.apiKey),
         )
         if (c.messages.length > 1950) fail('AI_HISTORY_LIMIT', '对话已满，请新建对话')
-        c.messages.push({ id: randomUUID(), role: 'user', text, startedAt: Date.now() })
-        if (c.title === '新对话') c.title = d.text.slice(0, 60)
-        a.stored.wire.push({ role: 'user', content: text })
-        c.error = ''
-        c.errorCode = undefined
-        c.status = 'thinking'
         this.launch(a, async (signal) => {
+          c.messages.push({ id: randomUUID(), role: 'user', text, startedAt: Date.now() })
+          if (c.title === '新对话') c.title = d.text.slice(0, 60)
+          a.stored.wire.push({ role: 'user', content: text })
+          c.error = ''
+          c.errorCode = undefined
+          c.status = 'thinking'
           await this.save(a)
           await this.run(a, signal)
         })

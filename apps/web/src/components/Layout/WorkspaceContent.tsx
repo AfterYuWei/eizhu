@@ -10,12 +10,12 @@ const SftpView = lazy(() => import('@/components/Sftp/SftpView').then((m) => ({ 
 const VaultView = lazy(() => import('@/components/Vault/VaultView').then((m) => ({ default: m.VaultView })))
 const PortMappingView = lazy(() => import('@/components/PortMapping/PortMappingView').then((m) => ({ default: m.PortMappingView })))
 
-export function WorkspaceContent({ onAddServer }: { onAddServer: () => void }) {
+export function WorkspaceContent({ onAddServer, onAskAi }: { onAddServer: () => void; onAskAi?: (tabId: string, text: string) => void }) {
   const hasTerminals = useSessionStore((state) => state.tabs.length > 0)
   const { activePage, sftpStore, vaultOpened, portMappingOpened } = useWorkspaceViewStore()
   return <>
     <div className="shell-page" hidden={activePage !== 'terminal'} inert={activePage !== 'terminal'}>
-      {hasTerminals ? <TerminalView /> : <ConnectionHome onAddServer={onAddServer} />}
+      {hasTerminals ? <TerminalView onAskAi={onAskAi} /> : <ConnectionHome onAddServer={onAddServer} />}
     </div>
     {sftpStore && <section id="workspace-sftp" className="shell-page" aria-label="SFTP 文件" hidden={activePage !== 'sftp'} inert={activePage !== 'sftp'}>
       <Suspense fallback={<Loading />}><SftpView store={sftpStore} /></Suspense>

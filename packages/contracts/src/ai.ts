@@ -174,8 +174,6 @@ export const ai = {
     output: aiConversationSchema,
   },
   'ai.history': { input: session, output: z.array(aiHistoryItemSchema).max(100) },
-  'ai.legacyHistory': { input: z.undefined(), output: z.array(aiSummarySchema).max(100) },
-  'ai.legacyRead': { input: conversationId, output: aiConversationSchema },
   'ai.read': { input: boundConversation, output: aiConversationSchema },
   'ai.remove': { input: boundConversation, output: z.void() },
   'ai.release': { input: boundConversation, output: z.void() },
@@ -189,6 +187,7 @@ export const ai = {
     input: boundConversation.extend({
       text: z.string().min(1).max(16384),
       attachments: z.array(aiAttachmentSchema).max(8),
+      after: z.strictObject({ messageId: z.uuid(), revision: z.int().nonnegative() }).optional(),
     }),
     output: z.void(),
   },

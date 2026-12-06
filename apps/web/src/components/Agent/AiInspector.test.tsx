@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { type AiConversation, type AiToolCall } from '@eizhu/contracts'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { registerTerminalActions } from '@/lib/terminalActions'
 import { useAiStore } from '@/store/ai'
 import { useAccountStore } from '@/store/account'
 import { useSessionStore } from '@/store/session'
@@ -17,8 +18,6 @@ const api = vi.hoisted(() => ({
     scope: vi.fn(),
     release: vi.fn(),
     retry: vi.fn(),
-    legacyHistory: vi.fn(),
-    legacyRead: vi.fn(),
     cancel: vi.fn(),
     stopJob: vi.fn(),
     history: vi.fn(),
@@ -137,7 +136,6 @@ beforeEach(async () => {
     useAiStore.getState().conversations[conversationId] ?? c,
   )
   api.ai.release.mockResolvedValue(undefined)
-  api.ai.legacyHistory.mockResolvedValue([])
   api.ai.permission.mockImplementation(async ({ permission }) => ({
     ...useAiStore.getState().conversations.chat,
     permission,
@@ -329,7 +327,7 @@ it.each(['idle', 'paused', 'error'] as const)(
   'clears the activity indicator when the Agent becomes %s',
   async (status) => {
     await pending()
-    expect(host.querySelector('.ai-response-status')?.textContent).toBe('等待你确认')
+    expect(host.querySelector('.ai-response-status')?.textContent).toBe('等待你确认 · 检查终端')
     expect(host.querySelector('.ai-response-status .motion-safe\\:animate-spin')).toBeNull()
     await act(async () =>
       useAiStore.getState().put({ ...c, status, error: status === 'error' ? '连接失败' : '' }),
@@ -343,12 +341,15 @@ it.each(['idle', 'paused', 'error'] as const)(
       )
   },
 )
-it('approval is fixed at the bottom; copy cannot execute; decision includes revision and scope', async () => {
+it('approval replaces the composer; copy cannot execute; decision includes revision and scope', async () => {
   await pending()
   expect(host.querySelector('.ai-messages .ai-approval')).toBeNull()
-  const approval = host.querySelector('.ai-composer .ai-approval')!
+  const approval = host.querySelector('.ai-approval-dock .ai-approval')!
   expect(approval.querySelector('pre')!.textContent).toBe('printf hello')
-  expect(approval.textContent).not.toMatch(/terminal_execute|sessionId|timeoutSeconds|只读查询/)
+  expect(approval.textContent).not.toMatch(/terminal_execute|sessionId|timeoutSeconds/)
+  expect(approval.textContent).toContain('预计影响 · 只读查询')
+  expect(host.querySelector('.ai-composer, [aria-label="AI需求"], #ai-chat-model')).toBeNull()
+  expect(approval.querySelector('[aria-label="停止Agent"]')).not.toBeNull()
   expect(approval.querySelector('.ai-command-target')!.textContent).toContain('test@a.invalid:22 · /tmp')
   await act(async () =>
     host.querySelector<HTMLButtonElement>('.ai-approval [aria-label="复制命令"]')!.click(),
@@ -363,6 +364,17 @@ it('approval is fixed at the bottom; copy cannot execute; decision includes revi
     decision: 'conversation',
     revision: 4,
   })
+})
+it.each(['允许本次', '拒绝'])('restores the untouched draft after %s', async (decision) => {
+  await fill('审批前留下的草稿')
+  await act(async () => useAiStore.getState().setTerminalQuote('tab-a', { sessionId: 'a', text: '待核对的日志' }))
+  await pending()
+  expect(host.querySelector('.ai-composer')).toBeNull()
+  await act(async () => button(decision).click())
+  await act(async () => useAiStore.getState().put({ ...c, status: 'thinking', messages: [c.messages[0]] }))
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="AI需求"]')?.value).toBe('审批前留下的草稿')
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="终端引用"]')?.value).toBe('待核对的日志')
+  expect(api.ai.send).not.toHaveBeenCalled()
 })
 it('long task approval copies the exact multiline Unicode command instead of the parameter preview', async () => {
   const command = 'printf "%s\\n" "你好，🌙"\nls -- "项目目录"\n'
@@ -519,25 +531,161 @@ async function choose(id: string, label: string) {
       .click(),
   )
 }
-async function fill(text: string) {
+async function fill(text: string, label = 'AI需求') {
   await act(async () => {
-    const input = host.querySelector('textarea')!
+    const input = host.querySelector<HTMLTextAreaElement>(`[aria-label="${label}"]`)!
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
-async function attach() {
+it('uses the bound tab terminal quote as visible and removable request context', async () => {
+  await act(async () => useAiStore.getState().setTerminalQuote('tab-b', { sessionId: 'b', text: '隔壁主机' }))
+  expect(host.querySelector('[aria-label="终端引用"]')).toBeNull()
+  await act(async () => useAiStore.getState().setTerminalQuote('tab-a', { sessionId: 'a', text: '连接报错' }))
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="终端引用"]')?.value).toBe('连接报错')
+  expect(host.querySelector('.ai-terminal-quote summary')?.textContent).toContain('主机A')
+  await fill('解释报错')
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click())
+  expect(api.ai.send).toHaveBeenCalledWith({ conversationId: 'chat', sessionId: 'a', text: '解释报错',
+    attachments: [{ name: '终端引用', content: '连接报错' }] })
+  expect(host.querySelector('[aria-label="终端引用"]')).toBeNull()
+})
+
+it('keeps a queued message through approval and submits it once after the originating turn', async () => {
+  await act(async () => useAiStore.getState().put({ ...c, status: 'thinking' }))
+  await fill('只查十分钟')
+  await act(async () => button('排队发送').click())
+  expect(api.ai.send).not.toHaveBeenCalled()
+  expect(host.querySelector('.ai-queued-text')?.textContent).toBe('只查十分钟')
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="AI需求"]')?.value).toBe('')
+  await fill('另一条还没发送的草稿')
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="编辑待发送消息"]')!.click())
+  await fill('只查五分钟', '待发送消息正文')
+  await act(async () => button('保存').click())
+  await pending()
+  expect(host.querySelector('.ai-composer')).toBeNull()
+  expect(host.querySelector('.ai-queued-message')?.nextElementSibling?.className).toBe('ai-approval-dock')
+  expect(host.querySelector('.ai-queued-text')?.textContent).toBe('只查五分钟')
+  await act(async () => useSessionStore.setState({ activeTabId: 'tab-b' }))
+  const done: AiConversation = { ...c, status: 'idle', messages: [
+    { ...c.messages[0], completedAt: 10 },
+    { ...c.messages[1], tool: { ...c.messages[1].tool!, state: 'completed', result: { exitCode: 3 } } },
+  ] }
+  await act(async () => useAiStore.getState().put(done))
+  await act(async () => useAiStore.getState().put({ ...done, updatedAt: 20 }))
+  expect(api.ai.send).toHaveBeenCalledTimes(1)
+  expect(api.ai.send).toHaveBeenCalledWith({ conversationId: 'chat', sessionId: 'a', text: '只查五分钟',
+    after: { messageId: 'u', revision: 4 }, attachments: [] })
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="AI需求"]')?.value).toBe('另一条还没发送的草稿')
+  expect(host.querySelector('.ai-round-results')?.textContent).toContain('退出码 3')
+})
+
+it('waits for an edit to be saved when the current turn completes during editing', async () => {
+  await act(async () => useAiStore.getState().put({ ...c, status: 'thinking' }))
+  await fill('原补充内容')
+  await act(async () => button('排队发送').click())
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="编辑待发送消息"]')!.click())
+  await fill('更新后的补充内容', '待发送消息正文')
+  await act(async () => useAiStore.getState().put({ ...c, status: 'idle', messages: [{ ...c.messages[0], completedAt: 10 }] }))
+  expect(api.ai.send).not.toHaveBeenCalled()
+  await act(async () => button('保存并发送').click())
+  expect(api.ai.send).toHaveBeenCalledTimes(1)
+  expect(api.ai.send).toHaveBeenCalledWith(expect.objectContaining({ text: '更新后的补充内容' }))
+})
+
+it('restores the failed queued message separately when the composer already contains another draft', async () => {
+  await act(async () => useAiStore.getState().put({ ...c, status: 'thinking' }))
+  await fill('排队的补充内容')
+  await act(async () => button('排队发送').click())
+  await fill('另外写的草稿')
+  await act(async () => useAiStore.getState().put({ ...c, status: 'error', error: '模型中断' }))
+  expect(api.ai.send).not.toHaveBeenCalled()
+  expect(host.querySelector('[aria-label="未发送消息"] .ai-queued-text')?.textContent).toBe('排队的补充内容')
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="发送这条消息"]')!.click())
+  expect(api.ai.send).toHaveBeenCalledWith({ conversationId: 'chat', sessionId: 'a', text: '排队的补充内容', attachments: [] })
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="AI需求"]')?.value).toBe('另外写的草稿')
+})
+
+it.each(['model failure', 'connection replacement', 'manual stop', 'unknown result', 'withdrawal'])(
+  'retains the queued text without sending after %s', async (scenario) => {
+    await act(async () => useAiStore.getState().put({ ...c, status: 'thinking' }))
+    await fill('先保留这条补充')
+    await act(async () => button('排队发送').click())
+    if (scenario !== 'model failure') await pending()
+    if (scenario === 'manual stop')
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="停止Agent"]')!.click())
+    if (scenario === 'withdrawal')
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="撤回排队"]')!.click())
+    await act(async () => useAiStore.getState().put({
+      ...c,
+      status: scenario === 'model failure' ? 'error' : scenario === 'unknown result' ? 'paused' : 'idle',
+      revision: scenario === 'connection replacement' ? 5 : 4,
+      messages: [{ ...c.messages[0], completedAt: 10 }],
+    }))
+    expect(api.ai.send).not.toHaveBeenCalled()
+    expect(host.querySelector<HTMLTextAreaElement>('[aria-label="AI需求"]')?.value).toBe('先保留这条补充')
+    expect(host.querySelector('.ai-queued-message')).toBeNull()
+  },
+)
+async function openContextMenu() {
   await act(async () =>
     host
-      .querySelector('[aria-label="添加附件"]')!
+      .querySelector('[aria-label="添加上下文"]')!
       .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
   )
+}
+async function attach() {
+  await openContextMenu()
   await act(async () =>
     [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
       .find((e) => e.textContent === '上传附件')!
       .click(),
   )
 }
+it('context menu adds the current terminal selection as an editable draft quote', async () => {
+  const unregister = registerTerminalActions('tab-a', {
+    selection: () => '选中的终端输出',
+    focus: vi.fn(),
+    reconnect: vi.fn(),
+    search: vi.fn(),
+    insert: vi.fn(),
+    safeMultiline: () => true,
+  })
+  try {
+    await openContextMenu()
+    const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')]
+      .find((entry) => entry.textContent === '引用终端选区')!
+    await act(async () => item.click())
+    expect(host.querySelector<HTMLTextAreaElement>('[aria-label="终端引用"]')?.value).toBe('选中的终端输出')
+    expect(api.ai.send).not.toHaveBeenCalled()
+  } finally {
+    unregister()
+  }
+})
+it('holds the reading position during streaming until the user jumps to the latest message', async () => {
+  const messages = host.querySelector<HTMLElement>('[aria-label="对话消息"]')!
+  Object.defineProperties(messages, { scrollHeight: { value: 600 }, clientHeight: { value: 180 } })
+  const jump = () => host.querySelector<HTMLButtonElement>('[aria-label="回到最新消息"]')
+  const updateReply = async (text: string) => act(async () => useAiStore.getState().put({
+    ...c, status: 'thinking', messages: [...c.messages, { id: 'reply', role: 'assistant', text }],
+  }))
+  expect(jump()).toBeNull()
+  await act(async () => {
+    messages.scrollTop = 120
+    messages.dispatchEvent(new Event('scroll'))
+  })
+  await updateReply('正在生成的回复')
+  expect(messages.scrollTop).toBe(120)
+  await act(async () => {
+    jump()!.focus()
+    jump()!.click()
+  })
+  expect(jump()).toBeNull()
+  expect(document.activeElement).toBe(messages)
+  messages.scrollTop = 0
+  await updateReply('正在生成的回复，追加内容')
+  expect(messages.scrollTop).toBe(600)
+})
 it('composer offers saved suppliers and installed compatible CLIs without the old backend band', async () => {
   expect(host.querySelector('.ai-backend-current')).toBeNull()
   expect(host.textContent).not.toContain('附加选区')
@@ -550,6 +698,8 @@ it('composer offers saved suppliers and installed compatible CLIs without the ol
 it('Agent and candidate model switches apply to this chat and preserve its draft and scope', async () => {
   await fill('保留草稿')
   await pending()
+  expect(host.querySelector('#ai-agent-picker')).toBeNull()
+  await act(async () => useAiStore.getState().put({ ...c, status: 'idle', messages: [c.messages[0]] }))
   await choose('ai-agent-picker', '测试供应商')
   expect(api.ai.backend).toHaveBeenLastCalledWith({
     conversationId: 'chat',
@@ -661,12 +811,15 @@ async function openHistory() {
 }
 const historyButton = (label: string) =>
   document.querySelector<HTMLButtonElement>('.ai-history-dialog [aria-label="' + label + '"]')!
+const deletionButton = (label: string) =>
+  [...document.querySelectorAll<HTMLButtonElement>('[role=alertdialog] button')].find((button) => button.textContent === label)!
 it('history is a dialog; opening a chat closes it and preserves the current draft', async () => {
   await fill('保留未发送内容')
   expect(host.querySelector('.ai-history-dialog')).toBeNull()
   expect(host.textContent).not.toContain('删除对话')
   await openHistory()
   expect(document.querySelector('[role=dialog]')!.textContent).toContain('主机A · 对话历史')
+  expect(document.querySelector('[role=dialog]')!.textContent).not.toContain('查看旧版记录')
   expect(api.ai.history).toHaveBeenCalledWith({ sessionId: 'a' })
   expect(host.querySelector('.ai-history-delete')).toBeNull()
   expect(document.querySelectorAll('.ai-history-dialog .ai-history-delete')).toHaveLength(2)
@@ -675,10 +828,37 @@ it('history is a dialog; opening a chat closes it and preserves the current draf
   expect(document.querySelector('[role=dialog]')).toBeNull()
   expect(host.querySelector('textarea')!.value).toBe('保留未发送内容')
 })
+it('filters history by title and opens the first result with Enter', async () => {
+  await openHistory()
+  const search = document.querySelector<HTMLInputElement>('[aria-label="搜索对话标题"]')!
+  const searchFor = (query: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, query)
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(document.activeElement).toBe(search)
+  expect(historyButton('打开对话：检查').getAttribute('aria-current')).toBe('true')
+  await searchFor('无匹配')
+  expect(document.querySelector('.ai-history-empty')?.textContent).toBe('没有匹配的对话')
+  await searchFor(' 检 ')
+  expect(historyButton('打开对话：旧对话')).toBeNull()
+  await act(async () => search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+  expect(api.ai.read).toHaveBeenCalledWith({ sessionId: 'a', conversationId: 'chat' })
+  expect(document.querySelector('.ai-history-dialog')).toBeNull()
+})
+it('canceling a history deletion leaves the chat and the search dialog', async () => {
+  await openHistory()
+  await act(async () => historyButton('删除对话：旧对话').click())
+  expect(document.querySelector('[role=alertdialog]')?.textContent).toContain('旧对话')
+  expect(api.ai.remove).not.toHaveBeenCalled()
+  await act(async () => deletionButton('取消').click())
+  expect(document.querySelector('[role=alertdialog]')).toBeNull()
+  expect(historyButton('打开对话：旧对话')).not.toBeNull()
+})
 it('deleting another chat is restricted to history and preserves the current chat and draft', async () => {
   await fill('当前草稿')
   await openHistory()
   await act(async () => historyButton('删除对话：旧对话').click())
+  await act(async () => deletionButton('删除').click())
   expect(api.ai.remove).toHaveBeenCalledWith({ sessionId: 'a', conversationId: 'other-chat' })
   expect(document.querySelector('.ai-history-dialog [aria-label="删除对话：旧对话"]')).toBeNull()
   expect(useAiStore.getState().selectedByTab['tab-a']).toBe('chat')
@@ -690,6 +870,7 @@ it('deleting the current chat clears its selection and leaves history open', asy
   await fill('待删除的草稿')
   await openHistory()
   await act(async () => historyButton('删除对话：检查').click())
+  await act(async () => deletionButton('删除').click())
   expect(api.ai.remove).toHaveBeenCalledWith({ sessionId: 'a', conversationId: 'chat' })
   expect(useAiStore.getState().selectedByTab['tab-a']).toBeNull()
   expect(useAiStore.getState().conversations.chat).toBeUndefined()
@@ -702,6 +883,7 @@ it('failed history deletion retains the row and shows the error inside the dialo
   api.ai.remove.mockRejectedValue(new Error('删除失败'))
   await openHistory()
   await act(async () => historyButton('删除对话：检查').click())
+  await act(async () => deletionButton('删除').click())
   expect(document.querySelector('.ai-history-dialog [role=alert]')!.textContent).toBe('删除失败')
   expect(historyButton('删除对话：检查')).not.toBeNull()
   expect(useAiStore.getState().selectedByTab['tab-a']).toBe('chat')
@@ -736,6 +918,7 @@ it('history delete dispatches only once while its request is pending', async () 
   await openHistory()
   const remove = historyButton('删除对话：旧对话')
   await act(async () => remove.click())
+  await act(async () => deletionButton('删除').click())
   expect(remove.disabled).toBe(true)
   await act(async () => remove.click())
   expect(api.ai.remove).toHaveBeenCalledTimes(1)

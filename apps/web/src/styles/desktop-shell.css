@@ -158,6 +158,8 @@
 .desktop-shell .shell-tab-select > svg { width: 14px; height: 14px; }
 .desktop-shell .shell-tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-shell .shell-tab-status { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 13px; height: 16px; }
+.desktop-shell .shell-tab-approval { flex-shrink: 0; color: var(--fg-2); font-size: 11px; white-space: nowrap; }
+.desktop-shell .terminal-ask-ai { position: absolute; z-index: 2; top: 8px; right: 12px; background: var(--bg-elevated); color: var(--fg); }
 .desktop-shell .shell-tab-close { flex-shrink: 0; width: 24px; height: 24px; margin-right: 4px; color: inherit; opacity: 0; pointer-events: none; }
 .desktop-shell .shell-tab-close > svg { width: 12px; height: 12px; }
 .desktop-shell .shell-tab.is-active .shell-tab-close { opacity: 0.5; pointer-events: auto; }

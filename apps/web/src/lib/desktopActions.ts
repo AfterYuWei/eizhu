@@ -20,6 +20,7 @@ export const desktopActions = [
   { id: 'account-settings', label: '账号设置', key: 'u' },
   { id: 'backup-files', label: '备份文件导入与导出', key: undefined },
   { id: 'palette', label: '命令面板', key: 'k' },
+  { id: 'open-ai', label: '打开 AI 对话', key: undefined, keywords: 'Agent 助手 SSH 终端' },
   { id: 'new', label: '新建连接', key: 't' },
   { id: 'add-server', label: '新增服务器', key: undefined },
   { id: 'close', label: '关闭当前标签', key: 'w' },

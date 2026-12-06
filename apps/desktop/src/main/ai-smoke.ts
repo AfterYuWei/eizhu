@@ -36,6 +36,16 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
   let targetIds: string[] = []
   let directoryRequests = 0,
     inferenceRequests = 0
+  let holdModelResponse = false
+  let releaseModelResponse: (() => void) | undefined
+  const resumeModel = async () => {
+    const deadline = performance.now() + 4000
+    while (!releaseModelResponse && performance.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    assert.ok(releaseModelResponse, 'The held model response did not arrive')
+    releaseModelResponse()
+    releaseModelResponse = undefined
+  }
   const generated = utils.generateKeyPairSync('ed25519'),
     parsed = utils.parseKey(generated.private)
   assert.ok(!(parsed instanceof Error) && !Array.isArray(parsed))
@@ -202,7 +212,10 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
         ),
       )
       res.write(payload.subarray(0, 17))
-      res.end(payload.subarray(17))
+      if (holdModelResponse) {
+        holdModelResponse = false
+        releaseModelResponse = () => { res.end(payload.subarray(17)) }
+      } else res.end(payload.subarray(17))
     })
   })
   const js = <T = unknown>(source: string, data?: unknown): Promise<T> =>
@@ -318,13 +331,29 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     const switchTab = (name: string) => js(
       "[...document.querySelectorAll('[role=tab]')].find(tab=>tab.textContent.includes(d)).click()", name,
     )
-    await switchTab(names[0])
-    await js("document.querySelector('button[aria-label=右侧栏]').click()")
-    await wait("return !!document.querySelector('.shell-inspector-picker:not([hidden])')")
-    await js(
-      "[...document.querySelectorAll('.shell-inspector-choices button')].find(b=>b.textContent==='AI').click()",
+    const fillPrompt = (text: string) => js(
+      "const input=document.querySelector('.ai-inspector:not([hidden]) [aria-label=AI需求]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,d);input.dispatchEvent(new Event('input',{bubbles:true}))", text,
     )
-    await wait("return !!document.querySelector('.ai-composer textarea')")
+    await switchTab(names[0])
+    await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'K',ctrlKey:true,shiftKey:true,cancelable:true}))")
+    await wait("return !!document.querySelector('.shell-palette [role=combobox]')")
+    await js("const input=document.querySelector('.shell-palette [role=combobox]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'打开 AI');input.dispatchEvent(new Event('input',{bubbles:true}))")
+    await wait("return [...document.querySelectorAll('.shell-palette .pal-item-label')].some(e=>e.textContent==='打开 AI 对话')")
+    await js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))")
+    await wait("return !document.querySelector('.shell-palette')&&document.querySelector('.ai-inspector:not([hidden])')?.checkVisibility()")
+    await js("document.querySelector('button[aria-label=右侧栏]').click()")
+    await wait("return !document.querySelector('.ai-inspector:not([hidden])')")
+    const terminalPoint = await js<{ x: number; y: number }>(
+      "const screen=document.querySelector('.term-pane.is-active .xterm-screen').getBoundingClientRect();return {x:Math.ceil(screen.x)+2,y:Math.ceil(screen.y)+5}",
+    )
+    window.webContents.sendInputEvent({ type: 'mouseDown', ...terminalPoint, button: 'left', clickCount: 1 })
+    window.webContents.sendInputEvent({ type: 'mouseMove', ...terminalPoint, x: terminalPoint.x + 36, modifiers: ['leftbuttondown'] })
+    window.webContents.sendInputEvent({ type: 'mouseUp', ...terminalPoint, x: terminalPoint.x + 36, button: 'left', clickCount: 1 })
+    await wait("return !!document.querySelector('.term-pane.is-active .terminal-ask-ai')")
+    await js("document.querySelector('.terminal-ask-ai').click()")
+    await wait("return !!document.querySelector('.ai-inspector:not([hidden]) .ai-terminal-quote')")
+    const quotedPrompt = await js<string>("return document.querySelector('.ai-inspector [aria-label=终端引用]').value")
+    assert.match(quotedPrompt, /\$/)
     assert.equal(await js("return !!document.querySelector('.ai-backend-current')"), false)
     await wait("return !document.getElementById('ai-agent-picker').disabled")
     await js("document.getElementById('ai-agent-picker').click()")
@@ -346,12 +375,12 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     await chooseSetting('ai-agent-picker', '合成 chat')
     await chooseSetting('ai-agent-picker', '合成 responses')
     await js(
-      "document.querySelector('[aria-label=添加附件]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))",
+      "document.querySelector('[aria-label=添加上下文]').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))",
     )
     await wait("return !!document.querySelector('[role=menuitem]')")
     assert.deepEqual(
       await js("return [...document.querySelectorAll('[role=menuitem]')].map(e=>e.textContent)"),
-      ['上传附件'],
+      ['引用终端选区', '上传附件'],
     )
     await js(
       "document.querySelector('[role=menu]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))",
@@ -369,10 +398,23 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       await js("return document.querySelector('#ai-permission-picker').getAttribute('aria-label')"),
       '执行模式：执行前确认',
     )
-    await js(
-      "const input=document.querySelector('.ai-composer textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'合成验收：检查当前连接');input.dispatchEvent(new Event('input',{bubbles:true}))",
-    )
+    await fillPrompt('合成验收：检查当前连接')
+    holdModelResponse = true
     await js("[...document.querySelectorAll('.ai-composer button')].find(b=>b.textContent==='发送').click()")
+    await wait("return window.__aiV2?.status==='thinking'&&!document.querySelector('[aria-label=AI需求]').disabled")
+    await fillPrompt('合成验收：本轮结束后发送补充')
+    const composerWidth = await js<string>("return document.querySelector('.ai-inspector').style.width")
+    await js("document.querySelector('.ai-inspector').style.width='320px'")
+    assert.equal(await js(
+      "const c=document.querySelector('.ai-composer'),r=c.getBoundingClientRect();return c.scrollWidth<=c.clientWidth+1&&['停止Agent','排队发送'].every(label=>{const b=c.querySelector('[aria-label='+label+']');return b?.checkVisibility()&&b.getBoundingClientRect().right<=r.right})",
+    ), true)
+    await js("document.querySelector('[aria-label=排队发送]').click()")
+    await wait("return document.querySelector('.ai-queued-text')?.textContent==='合成验收：本轮结束后发送补充'&&document.querySelector('[aria-label=AI需求]')?.value==='' ")
+    await js('await document.fonts.ready;await new Promise(r=>setTimeout(r,150))')
+    await writeFile(join(root, 'ai-queued-message.png'), (await window.webContents.capturePage(undefined, { stayAwake: true })).toPNG())
+    screenshots.push('ai-queued-message.png')
+    await js("document.querySelector('.ai-inspector').style.width=d", composerWidth)
+    await resumeModel()
     await wait(
       "return window.__aiV2?.status==='awaiting_confirmation'&&!!document.querySelector('.ai-approval')",
     )
@@ -384,7 +426,7 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     )
     assert.equal(
       await js(
-        "return !!document.querySelector('.ai-composer #ai-permission-picker')&&!document.querySelector('.ai-session-controls button')",
+        "return !!document.querySelector('.ai-approval-dock .ai-approval')&&!document.querySelector('.ai-composer, .ai-session-controls button')",
       ),
       true,
     )
@@ -393,15 +435,18 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     assert.equal(proposed.targets.length, 1)
     assert.equal(commands.length, 0)
     assert.equal(proposed.targets[0].sessionId, targetIds[0])
+    assert.ok(proposed.messages[0].text.includes(quotedPrompt))
     await switchTab(names[1])
     await wait("return !document.querySelector('.ai-inspector:not([hidden])')")
+    assert.equal(await js("return [...document.querySelectorAll('[role=tab]')].find(tab=>tab.textContent.includes(d)).querySelector('.shell-tab-approval')?.textContent", names[0]), '待确认')
+    assert.equal(await js("return !!document.querySelector('[role=tab][aria-selected=true] .shell-tab-approval')"), false)
     assert.deepEqual(await call('ai', 'history', { sessionId: targetIds[1] }), [])
     await assert.rejects(call('ai', 'read', { conversationId: proposed.id, sessionId: targetIds[1] }))
     await switchTab(names[0])
     await wait("return !!document.querySelector('.ai-inspector:not([hidden]) .ai-approval')")
     assert.equal(commands.length, 0)
     assert.equal(await js("return document.querySelectorAll('.ai-message.is-assistant').length"), 1)
-    assert.equal(await js("return document.querySelector('.ai-response-status')?.textContent"), '等待你确认')
+    assert.match(await js<string>("return document.querySelector('.ai-response-status')?.textContent"), /^等待你确认 · /)
     assert.ok(
       await js("return document.querySelector('.ai-message-role time')?.textContent.startsWith('已处理 ')"),
     )
@@ -432,10 +477,25 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       "return window.__aiV2?.messages.filter(m=>m.tool?.state==='completed'&&m.tool.name==='terminal_execute').length===1&&window.__aiV2?.status==='awaiting_confirmation'",
     )
     assert.equal(commands.length, 1)
+    await wait("return document.querySelector('.ai-queued-message')?.nextElementSibling?.classList.contains('ai-approval-dock')")
+    assert.equal((await read()).messages.filter((m) => m.role === 'user').length, 1)
+    const previousWidth = await js<string>("return document.querySelector('.ai-inspector').style.width")
+    for (const width of [320, 560]) for (const dark of [false, true]) {
+      await js("document.querySelector('.ai-inspector').style.width=d.width+'px';document.documentElement.classList.toggle('dark',d.dark);await document.fonts.ready;await new Promise(r=>setTimeout(r,150))", { width, dark })
+      assert.equal(await js(
+        "const a=document.querySelector('.ai-approval-dock'),q=document.querySelector('.ai-queued-message');return a.scrollWidth<=a.clientWidth+1&&q.scrollWidth<=q.clientWidth+1&&q.checkVisibility()&&q.getBoundingClientRect().bottom<=a.getBoundingClientRect().top&&!document.querySelector('.ai-composer')&&[...a.querySelectorAll('button')].every(b=>b.getBoundingClientRect().right<=a.getBoundingClientRect().right)",
+      ), true)
+      if (width === 320 && !dark) {
+        const name = 'ai-queue-approval-320.png'
+        await writeFile(join(root, name), (await window.webContents.capturePage(undefined, { stayAwake: true })).toPNG())
+        screenshots.push(name)
+      }
+    }
+    await js("document.querySelector('.ai-inspector').style.width=d;document.documentElement.classList.remove('dark')", previousWidth)
     await js(
       "[...document.querySelectorAll('.ai-approval button')].find(b=>b.textContent==='允许本次').click()",
     )
-    await wait("return window.__aiV2?.status==='idle'")
+    await wait("return window.__aiV2?.status==='idle'&&window.__aiV2?.messages.some(m=>m.role==='user'&&m.text==='合成验收：本轮结束后发送补充')")
     assert.equal(commands.length, 2)
     const completed = await read()
     assert.ok(completed.messages.at(-1)?.text.includes('检查完成'))
@@ -443,8 +503,10 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     assert.ok(completedRequest.completedAt! >= request.startedAt!)
     await wait("return document.querySelector('.ai-message-role time')?.textContent.startsWith('耗时 ')")
     assert.equal(await js("return !!document.querySelector('.ai-response-status')"), false)
-    assert.equal(await js("return document.querySelectorAll('.ai-message.is-assistant').length"), 1)
-    assert.equal(await js("return document.querySelectorAll('[aria-label=复制回复]').length"), 1)
+    assert.equal(await js("return document.querySelectorAll('.ai-message.is-assistant').length"), 2)
+    assert.equal(await js("return document.querySelectorAll('[aria-label=复制回复]').length"), 2)
+    assert.equal(completed.messages.filter((m) => m.role === 'user' && m.text === '合成验收：本轮结束后发送补充').length, 1)
+    assert.match(await js<string>("return document.querySelector('.ai-round-results')?.textContent"), /退出码 3/)
     assert.ok(
       completed.messages.some(
         (m) => m.tool?.name === 'terminal_execute' && JSON.stringify(m.tool.result).includes('你好'),
@@ -471,6 +533,13 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       (await window.webContents.capturePage(undefined, { stayAwake: true })).toPNG(),
     )
     screenshots.push('ai-v2-narrow.png')
+    window.setContentSize(900, 600)
+    await wait("const transcript=document.querySelector('.ai-inspector:not([hidden]) .ai-messages');return transcript.scrollHeight-transcript.clientHeight>=80")
+    await js("const transcript=document.querySelector('.ai-inspector:not([hidden]) .ai-messages');transcript.scrollTop=0;transcript.dispatchEvent(new Event('scroll'))")
+    await wait("return !!document.querySelector('[aria-label=回到最新消息]')")
+    await js("document.querySelector('[aria-label=回到最新消息]').click()")
+    await wait("const transcript=document.querySelector('.ai-inspector:not([hidden]) .ai-messages');return !document.querySelector('[aria-label=回到最新消息]')&&transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<2")
+    window.setContentSize(900, 760)
     await js("document.querySelector('button[aria-label=右侧栏]').click()")
     await wait("return !document.querySelector('.ai-inspector').checkVisibility()")
     const revisionBeforeReconnect = completed.revision
@@ -711,11 +780,12 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       'synthetic-alt',
     )
     const commandsBeforeSwitch = commands.length
-    await js(
-      "const input=document.querySelector('.ai-composer textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'切换模型前保留草稿');input.dispatchEvent(new Event('input',{bubbles:true}))",
-    )
+    await fillPrompt('切换模型前保留草稿')
     await call('ai', 'send', { conversationId: proposed.id, sessionId: targetIds[0], text: '等待审批时切换模型', attachments: [] })
     await wait("return !!document.querySelector('.ai-approval')")
+    assert.equal(await js("return !document.querySelector('.ai-composer')"), true)
+    await js("document.querySelector('.ai-approval [aria-label=停止Agent]').click()")
+    await wait("return !document.querySelector('.ai-approval')&&!document.getElementById('ai-chat-model').disabled")
     await chooseSetting('ai-chat-model', 'synthetic-ai')
     await wait(
       "return document.getElementById('ai-chat-model').textContent==='synthetic-ai'&&!document.getElementById('ai-chat-model').disabled",
@@ -729,6 +799,7 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     assert.equal(handed.targets.length, 1)
     assert.ok(handed.summary.includes('等待审批时切换模型'))
     assert.ok(!handed.messages.some((m) => m.tool?.state === 'pending'))
+    assert.ok(!handed.messages.some((m) => m.role === 'user' && m.text === '切换模型前保留草稿'))
     assert.equal(commands.length, commandsBeforeSwitch)
     assert.equal(aiSettingsSchema.parse(await call('ai', 'settings')).defaultBackend.model, 'synthetic-alt')
     for (const width of [320, 560])
@@ -951,6 +1022,14 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       ),
       true,
     )
+    const searchHistory = (query: string) => js(
+      "const input=document.querySelector('[aria-label=搜索对话标题]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,d);input.dispatchEvent(new Event('input',{bubbles:true}))", query,
+    )
+    await wait("return document.activeElement?.getAttribute('aria-label')==='搜索对话标题'")
+    await searchHistory('合成验收：无匹配标题')
+    await wait("return document.querySelector('.ai-history-empty')?.textContent==='没有匹配的对话'")
+    await searchHistory('')
+    await wait("return !!document.querySelector('.ai-history-row')")
     for (const dark of [false, true]) {
       await js(
         "document.documentElement.classList.toggle('dark',d);await document.fonts.ready;await new Promise(r=>setTimeout(r,150))",
@@ -986,6 +1065,9 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       "[...document.querySelectorAll('.ai-history-row')].find(row=>row.dataset.conversationId===d).querySelector('.ai-history-delete').click()",
       historyChat.id,
     )
+    await wait("return !!document.querySelector('[role=alertdialog]')")
+    assert.ok((await call<Array<{ id: string }>>('ai', 'history', { sessionId: targetIds[0] })).some((h) => h.id === historyChat.id))
+    await js("document.querySelector('[data-slot=alert-dialog-action]').click()")
     await wait(
       "return ![...document.querySelectorAll('.ai-history-row')].some(row=>row.dataset.conversationId===" +
         JSON.stringify(historyChat.id) +
@@ -1071,8 +1153,17 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       previousModeChat = modeChat.id
     }
     mode = 'interrupted'
+    holdModelResponse = true
     await call('ai', 'send', { conversationId: previousModeChat, sessionId: targetIds[0], text: '验证固定异常提醒', attachments: [] })
+    await wait("return window.__aiV2?.status==='thinking'&&!!document.querySelector('[aria-label=停止Agent]')")
+    await fillPrompt('模型失败后保留这条补充')
+    await js("document.querySelector('[aria-label=排队发送]').click()")
+    await wait("return document.querySelector('.ai-queued-text')?.textContent==='模型失败后保留这条补充'")
+    await resumeModel()
     await wait("return document.querySelector('.ai-fixed-notice')?.textContent.includes('重试回复')")
+    await wait("return document.querySelector('.ai-queue-status')?.textContent.includes('已保留为草稿')")
+    assert.equal(await js("return document.querySelector('[aria-label=AI需求]').value"), '模型失败后保留这条补充')
+    assert.ok(!(await read()).messages.some((m) => m.role === 'user' && m.text === '模型失败后保留这条补充'))
     await js("document.querySelector('.ai-inspector').style.width='320px'")
     for (const dark of [false, true]) {
       await js("document.documentElement.classList.toggle('dark',d)", dark)
@@ -1113,6 +1204,10 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       scopeHidden: true,
       conversationHistoryDialog: true,
       deleteOnlyInHistory: true,
+      commandPaletteOpensAi: true,
+      historyTitleSearch: true,
+      historyDeleteConfirmation: true,
+      returnToLatestMessage: true,
       executionModeExplained: true,
       initialPermissionBeforeSend: true,
       initialObserverReadOnly: true,
@@ -1124,8 +1219,14 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
       permissionPopupLayout: true,
       composerCliAvailabilityFiltered: true,
       composerCandidateModelSelection: true,
-      composerSwitchExpiresApprovalAndPreservesDraft: true,
-      composerAttachmentMenu: true,
+      approvalReplacesComposerAndStopPreservesDraft: true,
+      terminalSelectionQuote: true,
+      owningTabApprovalIndicator: true,
+      queuedFollowUpSendsOnce: true,
+      queuedMessageSeparateFromComposerAndApproval: true,
+      failedTurnPreservesQueueDraft: true,
+      nonzeroExitVisible: true,
+      composerContextMenu: true,
       composer320And560Themes: true,
       settingsDefaultOnlyNewConversations: true,
       settingsProviderPresets: true,
@@ -1148,6 +1249,7 @@ export async function verifyAiDesktop(window: BrowserWindow, runtime: RuntimeHos
     }
   } finally {
     mode = 'normal'
+    releaseModelResponse?.()
     for (const conversationId of conversations) await call('ai', 'remove', { conversationId, sessionId: targetIds[0] })
     for (const s of await runtime.call<Array<{ id: string; profile_id: string }>>('session.list'))
       if (profiles.includes(s.profile_id)) await call('session', 'close', { id: s.id })

@@ -211,6 +211,45 @@ function fixture(
     },
   }
 }
+test('a queued message is accepted exactly once after its own normally completed turn', async () => {
+  const f = fixture([null, null])
+  try {
+    const chat = await f.open()
+    await f.send(chat.id)
+    await until(() => f.current?.status === 'idle' && f.current.messages.some((m) => m.completedAt !== undefined))
+    const turn = f.current.messages.findLast((m) => m.role === 'user')!
+    const send = (revision: number) => f.service.execute('ai.send', {
+      conversationId: chat.id, sessionId: 'a', text: '补充', attachments: [], after: { messageId: turn.id, revision },
+    }, 1)
+    await assert.rejects(send(f.current.revision + 1))
+    const results = await Promise.allSettled([send(f.current.revision), send(f.current.revision)])
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1)
+    await until(() => f.current.status === 'idle' && f.current.messages.some((m) => m.role === 'user' && m.text === '补充'))
+    assert.equal(f.current.messages.filter((m) => m.role === 'user' && m.text === '补充').length, 1)
+  } finally {
+    await f.service.close()
+  }
+})
+
+test('a failed model turn cannot trigger a queued send even before it executed tools', async () => {
+  const f = fixture([null])
+  try {
+    const chat = await f.open()
+    f.partial = true
+    await f.send(chat.id)
+    await until(() => f.current?.status === 'error')
+    const turn = f.current.messages.findLast((m) => m.role === 'user')!
+    await assert.rejects(f.service.execute('ai.send', {
+      conversationId: chat.id, sessionId: 'a', text: '补充', attachments: [],
+      after: { messageId: turn.id, revision: f.current.revision },
+    }, 1))
+    assert.equal(f.modelSteps, 1)
+    assert.equal(f.execs.length, 0)
+  } finally {
+    await f.service.close()
+  }
+})
+
 test('commands on the bound session require approval; duplicate/window decisions cannot execute twice; final answer retained', async () => {
   const f = fixture([
     { name: 'terminal_execute', args: command('a') },

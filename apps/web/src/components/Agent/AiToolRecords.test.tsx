@@ -73,7 +73,7 @@ const render = (calls: AiToolCall[]) =>
 
 it('prioritizes the exact command and decoded output while keeping raw parameters secondary', async () => {
   await render([call])
-  expect(host.querySelector('.ai-tool-records > summary')?.textContent).toBe('列出所有 Docker 容器已完成')
+  expect(host.querySelector('.ai-tool-records > summary')?.textContent).toBe('列出所有 Docker 容器退出码 3')
   const content = host.querySelector('.ai-tool-record-content')!
   expect(content.querySelector('.ai-command-context')?.textContent).toContain(
     'root@demo.invalid:22目录：/root',
@@ -111,7 +111,7 @@ it('keeps the expanded region, open records and scroll position when more calls 
   expect(region.scrollTop).toBe(120)
   expect(host.querySelector('.ai-tool-record')).toBe(first)
   expect(first.open).toBe(true)
-  expect(group.querySelector(':scope > summary')?.textContent).toBe('执行记录（2 项）执行中')
+  expect(group.querySelector(':scope > summary')?.textContent).toBe('列出所有 Docker 容器执行中')
 })
 
 it('initially shows a compact list for a group and retains prepared file diffs', async () => {

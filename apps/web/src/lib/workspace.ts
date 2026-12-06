@@ -24,7 +24,7 @@ export function applyWorkspace(workspace: WorkspaceStatus) {
   void resetWorkspaceView().catch((error: unknown) => console.error('释放旧工作空间文件资源失败', error))
   resetTerminalLayout()
   setWorkspaceGeneration(workspace.generation)
-  useAiStore.setState({ selectedByTab: {}, conversations: {}, settings: null })
+  useAiStore.setState({ selectedByTab: {}, conversations: {}, terminalQuotes: {}, settings: null })
   resetSnippetQuickAccess()
   useProfileStore.setState(useProfileStore.getInitialState(), true)
   useVaultStore.setState(useVaultStore.getInitialState(), true)

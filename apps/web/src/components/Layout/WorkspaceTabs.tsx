@@ -5,6 +5,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useSessionStore, type SessionTab } from '@/store/session'
 import { useWorkspaceViewStore } from '@/store/workspaceView'
 import { useProfileStore } from '@/store/profile'
+import { useAiStore } from '@/store/ai'
+import { useShallow } from 'zustand/react/shallow'
 import { focusActiveTerminal, runDesktopAction } from '@/lib/desktopActions'
 import { cn } from '@/lib/utils'
 import { resolveServerIcon } from '@/lib/serverIcons'
@@ -33,6 +35,13 @@ export function WorkspaceTabs() {
   const { tabs, activeTabId, setActiveTab } = useSessionStore()
   const activePage = useWorkspaceViewStore((state) => state.activePage)
   const profiles = useProfileStore((state) => state.profiles)
+  const awaitingApproval = useAiStore(useShallow((state) => Object.fromEntries(
+    tabs.filter((tab) => {
+      const conversation = state.conversations[state.selectedByTab[tab.id] ?? '']
+      return tab.status === 'connected' && conversation?.status === 'awaiting_confirmation' &&
+        conversation.targets[0]?.sessionId === tab.sessionId
+    }).map((tab) => [tab.id, true]),
+  )))
   const scroll = useRef<HTMLDivElement>(null)
   const add = useRef<HTMLButtonElement>(null)
   const focusOnRemoval = useRef<string | null>(null)
@@ -82,7 +91,8 @@ export function WorkspaceTabs() {
           const label = `${name}${tabs.filter(sameName).length > 1 ? ` (${ordinal})` : ''}`
           const status = connectionStatus(tab)
           const address = tab.host ? `${tab.username || 'root'}@${tab.host}:${tab.port || 22}` : profile ? `${profile.username}@${profile.host}:${profile.port}` : ''
-          const description = [label, address, status, tab.cwd, tab.errorMessage].filter(Boolean).join(' · ')
+          const approval = awaitingApproval[tab.id] ? '待确认' : ''
+          const description = [label, address, status, approval, tab.cwd, tab.errorMessage].filter(Boolean).join(' · ')
           const Icon = tab.profileId ? resolveServerIcon(profile?.icon) : SquareTerminal
           const active = activePage === 'terminal' && tab.id === activeTabId
           return <div key={tab.id} role="presentation" className={cn('shell-tab', active && 'is-active')}>
@@ -90,7 +100,7 @@ export function WorkspaceTabs() {
               <TooltipTrigger asChild>
                 <Button type="button" variant="ghost" role="tab" className="shell-tab-select"
                   id={`workspace-tab-${tab.id}`} aria-controls={`workspace-panel-${tab.id}`}
-                  aria-selected={active} aria-label={[label, status].filter(Boolean).join(' · ')} tabIndex={active || (activePage !== 'terminal' && tab.id === (activeTabId ?? tabs[0]?.id)) ? 0 : -1}
+                  aria-selected={active} aria-label={[label, status, approval].filter(Boolean).join(' · ')} tabIndex={active || (activePage !== 'terminal' && tab.id === (activeTabId ?? tabs[0]?.id)) ? 0 : -1}
                   onClick={(event) => {
                     setActiveTab(tab.id)
                     if (event.detail > 0) requestAnimationFrame(() => {
@@ -100,6 +110,7 @@ export function WorkspaceTabs() {
                   <Icon size={16} aria-hidden="true" />
                   <span className="shell-tab-name">{label}</span>
                   {status && <span className="shell-tab-status" aria-hidden="true"><ConnectionIndicator tab={tab} /></span>}
+                  {approval && <span className="shell-tab-approval" aria-hidden="true">{approval}</span>}
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom" sideOffset={8}>{description}</TooltipContent>

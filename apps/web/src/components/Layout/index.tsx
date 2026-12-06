@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { ProfileForm } from '@/components/ProfileForm'
 import { useProfileStore } from '@/store/profile'
 import { useSessionStore } from '@/store/session'
+import { useAiStore } from '@/store/ai'
 import { useSidebarDetailStore } from '@/store/sidebarDetail'
 import { useTerminalLayoutStore } from '@/store/terminalLayout'
 import { useSettingsStore,useResolvedTheme } from '@/store/settings'
@@ -76,6 +77,18 @@ export function Layout() {
   const settingsOpen = settingsPage !== null
   const [rightSidebar, setRightSidebar] = useState<'choose' | 'sftp' | null>(null)
   const [aiTabs, setAiTabs] = useState<Record<string, boolean>>({})
+  const openTabAi = useCallback((tabId: string) => {
+    setAiTabs((current) => ({ ...current, [tabId]: true }))
+    setRightSidebar(null)
+  }, [])
+  const askAi = useCallback((tabId: string, text: string) => {
+    const sessions = useSessionStore.getState()
+    const tab = sessions.tabs.find((item) => item.id === tabId)
+    if (!tab?.sessionId || tab.status !== 'connected' || !text.trim()) return
+    useAiStore.getState().setTerminalQuote(tabId, { sessionId: tab.sessionId, text })
+    sessions.setActiveTab(tabId)
+    openTabAi(tabId)
+  }, [openTabAi])
   const setInspectorWidth = useDesktopShellStore(s => s.setInspectorWidth)
   const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth)
   const workspace = useRef<HTMLDivElement>(null)
@@ -142,6 +155,13 @@ export function Layout() {
   useEffect(() => {
     const unregister = [
       registerDesktopAction('palette', () => setPaletteOpen((v) => !v)),
+      registerDesktopAction('open-ai', () => {
+        const { tabs, activeTabId } = useSessionStore.getState()
+        const tab = tabs.find((item) => item.id === activeTabId && item.profileId)
+        if (!tab) throw new Error('请先打开一个 SSH 标签页')
+        if (useWorkspaceViewStore.getState().activePage !== 'terminal') useSessionStore.getState().setActiveTab(tab.id)
+        openTabAi(tab.id)
+      }),
       registerDesktopAction('sync-settings', () => openSettings('sync')),
       registerDesktopAction('backup-files', () => openSettings('backup', true)),
       registerDesktopAction('add-server', openProfileForm),
@@ -160,7 +180,7 @@ export function Layout() {
     }
     document.addEventListener('keydown', handler, true)
     return () => { unregister.forEach((fn) => fn()); document.removeEventListener('keydown', handler, true) }
-  }, [toggleSidebar, openSettings, openProfileForm, settingsOpen])
+  }, [toggleSidebar, openSettings, openProfileForm, settingsOpen, openTabAi])
 
   const topControls = <div className="shell-top-controls">
     <ShellIconButton label={`${sidebarHidden ? '展开' : '折叠'}侧栏 (Ctrl/Cmd+Shift+B)`} showTooltip={!sidebarHidden} aria-expanded={sidebarInteractive} aria-controls="desktop-main-sidebar" data-sidebar-preview-trigger={sidebarHidden || undefined}
@@ -220,7 +240,7 @@ export function Layout() {
           {showControls && <div className="shell-window-controls-space" aria-hidden="true" />}
         </header>
         <div className="shell-workspace-body">
-          <div className="cnt-wrap shell-workspace-content"><WorkspaceContent onAddServer={() => openProfileForm()} /></div>
+          <div className="cnt-wrap shell-workspace-content"><WorkspaceContent onAddServer={() => openProfileForm()} onAskAi={askAi} /></div>
         </div>
         {terminal && activeTab && !settingsOpen && <ServerStatusBar key={`${workspaceGeneration()}:${activeTab.id}:${activeTab.sessionId}:${activeTab.status}`} tab={activeTab} />}
       </main>
@@ -229,14 +249,12 @@ export function Layout() {
           <ShellResizeHandle label="调整右侧栏宽度" value={inspectorWidth} min={320} max={560} onChange={setInspectorWidth} reverse />
           <div className="shell-inspector-heading"><span>侧栏</span><ShellIconButton label="关闭右侧栏" onClick={() => setRightSidebar(null)}><X size={15} /></ShellIconButton></div>
           <div className="shell-inspector-choices"><p>从这里开始</p><Button variant="ghost" onClick={() => {
-            if (!activeTab) return
-            setAiTabs(current => ({ ...current, [activeTab.id]: true }))
-            setRightSidebar(null)
+            if (activeTab) openTabAi(activeTab.id)
           }}><AiIcon size={18} /><span>AI</span></Button><Button variant="ghost" onClick={() => setRightSidebar('sftp')}><FolderOpen size={18} /><span>SFTP</span></Button></div>
         </aside>
         {tabs.filter(tab => tab.profileId && Object.hasOwn(aiTabs, tab.id)).map(tab => (
           <AiInspector key={`${workspaceGeneration()}:${tab.id}`} tabId={tab.id} open={rightSidebarVisible && Boolean(activeAi) && tab.id === activeTabId} overlay={sidebarOverlay}
-            onOpenTab={(id) => { setAiTabs(current => ({ ...current, [id]: true })); useSessionStore.getState().setActiveTab(id) }}
+            onOpenTab={(id) => { useSessionStore.getState().setActiveTab(id); openTabAi(id) }}
             onClose={() => setAiTabs(current => ({ ...current, [tab.id]: false }))}
             onChoose={() => { setAiTabs(current => ({ ...current, [tab.id]: false })); setRightSidebar('choose') }} />
         ))}

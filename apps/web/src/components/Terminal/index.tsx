@@ -23,7 +23,7 @@ function paneStyle(rectangle: PaneRect, split: boolean): CSSProperties {
     };
 }
 /** 终端标签与分屏布局；工具页面由外层工作区管理。 */
-export function TerminalView() {
+export function TerminalView({ onAskAi }: { onAskAi?: (tabId: string, text: string) => void }) {
     const { tabs, activeTabId } = useSessionStore();
     const host = useRef<HTMLDivElement>(null);
     const { tree, maximizedId } = useTerminalLayoutStore();
@@ -54,7 +54,7 @@ export function TerminalView() {
             return (<div key={tab.id} id={`workspace-panel-${tab.id}`} data-terminal-tab={tab.id} role="tabpanel" aria-labelledby={`workspace-tab-${tab.id}`} className={cn('term-pane', active && 'is-active', !visible && 'is-hidden')} style={style} onPointerDownCapture={() => { if (useSessionStore.getState().activeTabId !== tab.id)
                 useSessionStore.getState().setActiveTab(tab.id); }}>
               <div className={cn('relative min-h-0 flex-1', 'term-pane-card', !tab.profileId && 'is-draft')}><Suspense fallback={<Loading className="bg-[var(--term-bg)] text-[var(--fg-4)]" />}>
-                <TerminalPane tab={tab} isActive={active && visible} isVisible={visible}/>
+                <TerminalPane tab={tab} isActive={active && visible} isVisible={visible} onAskAi={onAskAi}/>
               </Suspense></div>
             </div>);
         })}

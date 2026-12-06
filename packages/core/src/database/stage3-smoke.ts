@@ -145,8 +145,8 @@ parentPort!.on('message', async (message) =>
             error: '',
           })
           agent.execute({ kind: 'save', value: { format: 3, conversation, wire: [], outputs: {} } })
-          assert.equal((agent.execute({ kind: 'list' }) as unknown[]).length, 1)
           const host = { profileId: 'host-a', host: 'fixture.invalid', port: 22, username: 'test' }
+          assert.deepEqual(agent.execute({ kind: 'list', host }), [])
           const scoped = { ...conversation, id: randomUUID() }
           agent.execute({ kind: 'save', value: { format: 3, conversation: scoped, host, wire: [], outputs: {} } })
           const rows = z
@@ -168,7 +168,9 @@ parentPort!.on('message', async (message) =>
           assert.equal(restored.providers[0].contextWindow, 96000)
           assert.deepEqual(restored.providers[0].models, config.providers[0].models)
           assert.equal(restored.enabled, false)
-          assert.equal((agent.execute({ kind: 'list' }) as unknown[]).length, 1)
+          assert.deepEqual(agent.execute({ kind: 'read', id: conversation.id }), {
+            format: 3, conversation, wire: [], outputs: {},
+          })
           assert.deepEqual(
             z.array(z.object({ id: z.string() })).parse(agent.execute({ kind: 'list', host })).map((item) => item.id),
             [scoped.id],

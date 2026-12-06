@@ -56,6 +56,13 @@ it('does not invent elapsed time for old history or a run interrupted by a resta
   await render(message, { startedAt: Date.now() - 3600000 })
   expect(host.querySelector('time')).toBeNull()
 })
+it('keeps terminal context expandable without rendering the model attachment wrapper in the request', async () => {
+  await render({ id: 'm', role: 'user', text: '解释报错\n\n<附加内容 "终端引用">\n连接异常\n</附加内容>' })
+  expect(host.querySelector('.ai-message-text')?.textContent).toBe('解释报错')
+  expect(host.querySelector<HTMLDetailsElement>('.ai-message-quote')?.open).toBe(false)
+  expect(host.querySelector('.ai-message-quote pre')?.textContent).toBe('连接异常')
+  expect(host.textContent).not.toContain('<附加内容')
+})
 it('renders analysis, GFM tables and exact code copy', async () => {
   await render({
     id: 'm',

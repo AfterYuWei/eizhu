@@ -506,6 +506,17 @@ it('右侧栏只有一个入口，先选择 AI 或 SFTP，切换时保留终端�
   expect(host.querySelector('.server-status-bar')).toBe(summary)
 })
 
+it('命令面板动作在当前标签页直接打开 AI', async () => {
+  await render()
+  const activeTab = useSessionStore.getState().activeTabId
+  const terminal = host.querySelector('.shell-workspace-content main')
+  await act(async () => executeDesktopAction('open-ai'))
+  expect(host.querySelector('.ai-inspector:not([hidden])')).not.toBeNull()
+  expect(host.querySelector('.shell-inspector-picker:not([hidden])')).toBeNull()
+  expect(useSessionStore.getState().activeTabId).toBe(activeTab)
+  expect(host.querySelector('.shell-workspace-content main')).toBe(terminal)
+})
+
 it('底部摘要跟随当前终端，工具页面与设置隐藏摘要并保留终端节点', async () => {
   await render()
   const terminal = host.querySelector('.shell-workspace-content main')!

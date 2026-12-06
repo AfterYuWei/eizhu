@@ -8,7 +8,7 @@ import { AiIcon } from '@/lib/serverIcons'
 import { writeClipboardText } from '@/lib/clipboard'
 import { ShellIconButton } from '@/components/Layout/ShellControls'
 import { AiCodeBlock } from './AiCodeBlock'
-import { AiToolRecords } from './AiToolRecords'
+import { AiRoundResults, AiToolRecords } from './AiToolRecords'
 export function AiMessage({
   messages,
   targets = [],
@@ -48,12 +48,21 @@ export function AiMessage({
           .filter(Boolean)
           .join(' ')
   const message = messages[0]
-  if (message?.role === 'user')
+  if (message?.role === 'user') {
+    // The service stores the complete request for model handoff. Keep the appended terminal selection compact in the transcript.
+    const quotePrefix = '\n\n<附加内容 "终端引用">\n'
+    const quoteSuffix = '\n</附加内容>'
+    const quoteAt = message.text.endsWith(quoteSuffix) ? message.text.indexOf(quotePrefix) : -1
     return (
       <article className="ai-message is-user">
-        <div className="ai-message-text">{message.text}</div>
+        <div className="ai-message-text">{quoteAt >= 0 ? message.text.slice(0, quoteAt) : message.text}</div>
+        {quoteAt >= 0 && <details className="ai-message-quote">
+          <summary>终端引用</summary>
+          <pre>{message.text.slice(quoteAt + quotePrefix.length, -quoteSuffix.length)}</pre>
+        </details>}
       </article>
     )
+  }
   const reply = messages
     .filter((m) => m.role === 'assistant' && m.text)
     .map((m) => m.text)
@@ -148,6 +157,7 @@ export function AiMessage({
           )
         })}
       </div>
+      {!busy && completedAt !== undefined && <AiRoundResults calls={messages.flatMap((item) => item.tool ? [item.tool] : [])} />}
       {reply && !busy && (
         <div className="ai-reply-actions">
           <ShellIconButton
