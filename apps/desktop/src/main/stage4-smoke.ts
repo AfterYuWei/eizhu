@@ -611,8 +611,13 @@ export async function verifyStage4(
     assert.equal(downloads.isDefault, true)
     assert.equal(await realpath(downloads.directory), await realpath(join(root, '..', 'Downloads')))
     const transferIds = new Set((await call<Array<{ id: string }>>('sftp.listTransfers', {})).map((task) => task.id))
-    await window.webContents.executeJavaScript(`document.querySelector('.sftp-cell-name[title="source"]')
-      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 200 }))`)
+    // 外部拖入完成后，文件面板会异步刷新目录。
+    await wait(async () => await window.webContents.executeJavaScript(`(() => {
+      const name = document.querySelector('.sftp-cell-name[title="source"]');
+      if (!name) return false;
+      name.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 200 }));
+      return true;
+    })()`) || undefined)
     await wait(async () => await window.webContents.executeJavaScript(`(() => {
       const item = [...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === '下载到本机');
       if (!item) return false;
