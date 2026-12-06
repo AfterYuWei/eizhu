@@ -31,6 +31,7 @@ vi.mock('@xterm/addon-webgl', () => ({
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
     element = document.createElement('div')
+    buffer = { active: { type: 'normal', viewportY: 0, baseY: 0 } }
     options = {}
     unicode = { activeVersion: '' }
     cols = 80
@@ -76,11 +77,35 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function Test() {
+function Test({ onFontSizeChange }: { onFontSizeChange?: (delta: number) => void }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  useTerminal({ containerRef })
+  useTerminal({ containerRef, onFontSizeChange })
   return <div ref={containerRef} />
 }
+
+it('Ctrl＋滚轮在终端滚动前被接管，普通滚轮继续滚动', async () => {
+  const zoom = vi.fn()
+  await act(async () => root.render(<Test onFontSizeChange={zoom} />))
+  const viewport = host.querySelector('textarea')!
+  const scrollTerminal = vi.fn()
+  const scrollPage = vi.fn()
+  viewport.addEventListener('wheel', scrollTerminal)
+  host.addEventListener('wheel', scrollPage)
+
+  for (const deltaY of [-80, 80, 0]) {
+    const wheel = new WheelEvent('wheel', { ctrlKey: true, deltaY, bubbles: true, cancelable: true })
+    expect(viewport.dispatchEvent(wheel)).toBe(false)
+  }
+  expect(scrollTerminal).not.toHaveBeenCalled()
+  expect(scrollPage).not.toHaveBeenCalled()
+  expect(zoom.mock.calls).toEqual([[1], [-1]])
+
+  const wheel = new WheelEvent('wheel', { deltaY: 80, bubbles: true, cancelable: true })
+  expect(viewport.dispatchEvent(wheel)).toBe(true)
+  expect(scrollTerminal).toHaveBeenCalledExactlyOnceWith(wheel)
+  expect(scrollPage).toHaveBeenCalledExactlyOnceWith(wheel)
+  expect(zoom).toHaveBeenCalledTimes(2)
+})
 
 it.each([
   { platform: 'Macintosh', metaKey: true, ctrlKey: false, shiftKey: false },
