@@ -105,6 +105,7 @@ AiIcon.displayName = 'AiIcon'
 
 function simpleIcon(icon: {
   title: string
+  hex?: string
   path: string | readonly { d: string; fillOpacity?: number }[]
   fillRule?: LucideProps['fillRule']
 }): ServerIconComponent {
@@ -116,6 +117,7 @@ function simpleIcon(icon: {
       height={size}
       viewBox="0 0 24 24"
       fill={color}
+      data-brand-color={icon.hex && `#${icon.hex}`}
       fillRule={icon.fillRule}
       stroke="none"
       xmlns="http://www.w3.org/2000/svg"

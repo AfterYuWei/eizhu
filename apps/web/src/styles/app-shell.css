@@ -551,6 +551,13 @@
 .srv.offline .srv-icon {
   color: var(--fg-4);
 }
+.srv-icon svg[data-brand-color] {
+  --brand-color: attr(data-brand-color type(<color>));
+  color: light-dark(
+    oklch(from var(--brand-color) min(l, 0.58) c h),
+    oklch(from var(--brand-color) max(l, 0.7) c h)
+  );
+}
 .srv-edit-btn {
   display: none;
   align-items: center;

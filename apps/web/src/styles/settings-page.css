@@ -15,10 +15,8 @@
 .settings-page-titlebar { height: 48px; flex-shrink: 0; margin: 0 -16px; }
 .settings-page-back-row { flex-shrink: 0; padding-bottom: 8px; }
 .settings-page .settings-page-back { justify-content: flex-start; width: 100%; min-height: var(--desktop-menu-row-height, 36px); height: auto; padding: 7px 9px; gap: 8px; font-weight: 400; }
-.settings-page-profile { display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; flex-shrink: 0; padding: 22px 4px 24px; }
-.settings-page-profile .shell-avatar { grid-row: span 2; width: 32px; height: 32px; align-self: center; }
-.settings-page-profile .shell-account-name { align-self: end; }
-.settings-page-profile .shell-mode { justify-self: start; align-self: start; }
+.settings-page-profile { display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding: 22px 4px 24px; }
+.settings-page-profile .shell-avatar { width: 32px; height: 32px; }
 .settings-page .settings-nav { flex: 1; flex-direction: column; align-items: stretch; justify-content: flex-start; width: 100%; height: auto; min-height: 0; overflow-y: auto; gap: 2px; padding: 0; border: 0; }
 .settings-page .settings-nav-item { flex: 0 0 auto; width: 100%; min-height: var(--desktop-menu-row-height, 36px); height: auto; padding: 7px 9px; gap: 8px; font: 400 var(--sans-size) / 1.5 var(--sans); }
 .settings-page .settings-nav-item > svg { width: var(--desktop-menu-icon-size, 16px); height: var(--desktop-menu-icon-size, 16px); }
