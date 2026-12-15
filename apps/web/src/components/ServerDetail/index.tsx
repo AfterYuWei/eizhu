@@ -50,41 +50,31 @@ export function ServerDetail({
     toggleShowHidden, refresh, select, clearSelection, getSelectedNodes
   } = useServerDetailStore()
   const tab = tabs.find((t) => t.id === tabId)
-  const serverDetail = getStatus(profileId)
+  const serverDetail = getStatus(tabId)
   const sftpStore = useWorkspaceViewStore((state) => state.sftpStore)
   const openSftp = useWorkspaceViewStore((state) => state.openSftp)
   const bodyRef = useRef<HTMLDivElement>(null)
   const detail = getDetail(tabId)
   const reconnectAttempt = useRef(0)
-  const sshReady = tabs.some((item) => item.profileId === profileId && item.status === 'connected')
+  const sshReady = tab?.status === 'connected'
 
-  // Observe transitions directly: React can batch a same-ID SSH reconnect.
   useEffect(() => {
     if (!active) return
     const store = useServerDetailStore.getState()
-    if (!useSessionStore.getState().tabs.some((item) => item.profileId === profileId && item.status === 'connected')) {
-      store.markDisconnected(profileId)
-    } else if (store.getStatus(profileId).status === 'connected' && !store.getStatus(profileId).loading) {
-      void store.refresh(profileId)
-    }
-    return useSessionStore.subscribe((state, previous) => {
-      if (previous.tabs.some((item) => item.profileId === profileId && item.status === 'connected'
-        && !state.tabs.some((current) => current.id === item.id && current.status === 'connected'))) {
-        useServerDetailStore.getState().markDisconnected(profileId)
-      }
-    })
-  }, [active, profileId])
+    const current = store.getStatus(tabId)
+    if (current.status === 'connected' && !current.loading) void store.refresh(tabId)
+  }, [active, tabId])
 
   useEffect(() => {
     if (!active || serverDetail.status === 'connected' && !serverDetail.loading && !serverDetail.error) {
       reconnectAttempt.current = 0
       return
     }
-    if (!sshReady || serverDetail.status !== 'disconnected' || serverDetail.refCount <= 0) return
+    if (!sshReady || serverDetail.status !== 'disconnected') return
     const delay = Math.min(30000, 1000 * 2 ** reconnectAttempt.current++)
-    const timer = setTimeout(() => { void useServerDetailStore.getState().ensureConnected(profileId) }, delay)
+    const timer = setTimeout(() => { void useServerDetailStore.getState().ensureConnected(tabId) }, delay)
     return () => clearTimeout(timer)
-  }, [active, profileId, serverDetail.error, serverDetail.loading, serverDetail.refCount, serverDetail.status, sshReady])
+  }, [active, tabId, serverDetail.error, serverDetail.loading, serverDetail.status, sshReady])
 
   // Context menu state
   const [ctx, setCtx] = useState<{ x: number; y: number; entry: FileTreeNode | null } | null>(null)
@@ -103,8 +93,8 @@ export function ServerDetail({
       const changes = state.transfers.filter((task) => task.target_profile === profileId && task.direction === 'upload'
         && oldStatuses.has(task.id) && oldStatuses.get(task.id) !== task.status)
       if (changes.some((task) => task.status === 'completed')) {
-        const detail = useServerDetailStore.getState().getStatus(profileId)
-        if (!detail.loading) void refresh(profileId)
+        const detail = useServerDetailStore.getState().getStatus(tabId)
+        if (!detail.loading) void refresh(tabId)
       }
       for (const task of changes) {
         const action = { label: '查看队列', onClick: () => void openSftp() }
@@ -114,11 +104,11 @@ export function ServerDetail({
         }
       }
     })
-  }, [active, openSftp, profileId, refresh, sftpStore])
+  }, [active, openSftp, profileId, tabId, refresh, sftpStore])
 
   const desktopDrop = externalFileDropHandlers(
     (element) => {
-      const detail = useServerDetailStore.getState().getStatus(profileId)
+      const detail = useServerDetailStore.getState().getStatus(tabId)
       if (!active || !detail.sessionId || detail.status !== 'connected' || detail.loading || detail.error) return null
       const destDir = element.closest('[data-sftp-directory]')?.getAttribute('data-sftp-directory') ?? detail.currentPath
       return { sessionId: detail.sessionId, destDir }
@@ -145,13 +135,12 @@ export function ServerDetail({
   // Auto-navigate the file browser when the shell CWD changes and follow is on.
   useEffect(() => {
     if (!active || !cwd || !detail.followShellCwd || serverDetail.status !== 'connected') return
-    // Read the shared browser path without making manual navigation or a failed
-    // listing trigger another follow request. Only the visible terminal owns it.
-    const currentPath = useServerDetailStore.getState().getStatus(profileId).currentPath || '/'
+    // Manual browsing and failed listings must not trigger another follow request.
+    const currentPath = useServerDetailStore.getState().getStatus(tabId).currentPath || '/'
     if (cwd !== currentPath) {
-      listFiles(profileId, cwd)
+      listFiles(tabId, cwd)
     }
-  }, [active, cwd, detail.followShellCwd, listFiles, profileId, serverDetail.status, serverDetail.sessionId])
+  }, [active, cwd, detail.followShellCwd, listFiles, tabId, serverDetail.status, serverDetail.sessionId])
 
   // Manual navigation: any directory change initiated inside the file browser
   // (double-click folder, "..", breadcrumb, context menu) turns off the
@@ -161,13 +150,13 @@ export function ServerDetail({
     if (detail.followShellCwd) {
       saveDetail(tabId, { followShellCwd: false })
     }
-    listFiles(profileId, path)
+    listFiles(tabId, path)
   }
   const navigateToParentManually = () => {
     if (detail.followShellCwd) {
       saveDetail(tabId, { followShellCwd: false })
     }
-    navigateToParent(profileId)
+    navigateToParent(tabId)
   }
 
   const handleScroll = () => {
@@ -194,7 +183,7 @@ export function ServerDetail({
   // Get current path for new file/folder creation
   // If a directory is selected, use that path; otherwise use currentPath
   const getCurrentPath = (): string => {
-    const selectedNodes = getSelectedNodes(profileId)
+    const selectedNodes = getSelectedNodes(tabId)
     if (selectedNodes.length === 1) {
       const node = selectedNodes[0]
       return node.isDir ? node.path : (node.path.substring(0, node.path.lastIndexOf('/')) || '/')
@@ -210,23 +199,23 @@ export function ServerDetail({
       icon: <FolderOpen size={13} />,
       onClick: () => {
         if (node.isDir) navigateManually(node.path)
-        else useServerDetailStore.getState().openEditor(profileId, node.path)
+        else useServerDetailStore.getState().openEditor(tabId, node.path)
       },
     }] : []),
     ...(!node.isDir && !isDesktopRuntime() ? [{
       id: 'edit',
       label: '编辑',
       icon: <FileEdit size={13} />,
-      onClick: () => useServerDetailStore.getState().openEditor(profileId, node.path),
+      onClick: () => useServerDetailStore.getState().openEditor(tabId, node.path),
     }] : []),
     ...(isDesktopRuntime() && serverDetail.status === 'connected' && serverDetail.sessionId ? [{
       id: 'download',
       label: '下载到本机',
       icon: <Download size={13} />,
       onClick: async () => {
-        const detail = useServerDetailStore.getState().getStatus(profileId)
+        const detail = useServerDetailStore.getState().getStatus(tabId)
         if (!active || detail.status !== 'connected' || !detail.sessionId) return
-        const paths = detail.selected.has(node.path) ? getSelectedNodes(profileId).map((item) => item.path) : [node.path]
+        const paths = detail.selected.has(node.path) ? getSelectedNodes(tabId).map((item) => item.path) : [node.path]
         const queue = useWorkspaceViewStore.getState().getSftpStore()
         if (await queue.getState().downloadToLocal(detail.sessionId, paths)) {
           toast.success('已加入下载队列', { action: { label: '查看队列', onClick: () => void openSftp() } })
@@ -248,33 +237,33 @@ export function ServerDetail({
     { id: 'newFile', label: '新建文件', icon: <FilePlus size={13} />, onClick: () => setNewFileDialog(true) },
     { id: 'newFolder', label: '新建文件夹', icon: <FolderPlus size={13} />, onClick: () => setNewFolderPath(getCurrentPath()) },
     { id: 'd1', label: '', divider: true },
-    { id: 'refresh', label: '刷新', icon: <RefreshCw size={13} />, onClick: () => refresh(profileId) },
+    { id: 'refresh', label: '刷新', icon: <RefreshCw size={13} />, onClick: () => refresh(tabId) },
   ]
 
   // Dialog handlers
   const handleCreateFile = async (name: string) => {
     const currentPath = getCurrentPath()
     const filePath = currentPath === '/' ? `/${name}` : `${currentPath}/${name}`
-    await createFile(profileId, filePath)
+    await createFile(tabId, filePath)
   }
 
   const handleCreateFolder = async (name: string) => {
     if (newFolderPath === null) return
     const folderPath = newFolderPath === '/' ? `/${name}` : `${newFolderPath}/${name}`
-    await mkdir(profileId, folderPath)
+    await mkdir(tabId, folderPath)
   }
 
   const handleRename = async (newName: string) => {
     if (!renameDialog) return
     const parentPath = renameDialog.path.substring(0, renameDialog.path.lastIndexOf('/')) || '/'
     const newPath = parentPath === '/' ? `/${newName}` : `${parentPath}/${newName}`
-    await rename(profileId, renameDialog.path, newPath)
+    await rename(tabId, renameDialog.path, newPath)
   }
 
   const handleDelete = async () => {
     if (!deleteConfirm) return
     const paths = deleteConfirm.entries.map((e) => e.path)
-    await deleteSelected(profileId, paths)
+    await deleteSelected(tabId, paths)
   }
 
   const renderFileRow = (node: FileTreeNode) => {
@@ -283,7 +272,7 @@ export function ServerDetail({
     // Single click: select only
     const handleClick = (e: React.MouseEvent) => {
       e.stopPropagation()
-      select(profileId, node.path, { additive: e.metaKey || e.ctrlKey })
+      select(tabId, node.path, { additive: e.metaKey || e.ctrlKey })
     }
 
     // Double click: open file or navigate into directory
@@ -294,9 +283,9 @@ export function ServerDetail({
         navigateManually(node.path)
       } else {
         // Open file in editor
-        const detail = useServerDetailStore.getState().getStatus(profileId)
+        const detail = useServerDetailStore.getState().getStatus(tabId)
         if (detail.sessionId) {
-          useServerDetailStore.getState().openEditor(profileId, node.path)
+          useServerDetailStore.getState().openEditor(tabId, node.path)
         }
       }
     }
@@ -380,7 +369,7 @@ export function ServerDetail({
                 className="sdetail-act-btn sdetail-act-btn-danger"
                 title="删除选中"
                 onClick={() => {
-                  const selectedNodes = getSelectedNodes(profileId)
+                  const selectedNodes = getSelectedNodes(tabId)
                   if (selectedNodes.length > 0) {
                     setDeleteConfirm({ entries: selectedNodes })
                   }
@@ -395,7 +384,7 @@ export function ServerDetail({
               size="icon-xs"
               className="sdetail-act-btn"
               title="刷新"
-              onClick={() => refresh(profileId)}
+              onClick={() => refresh(tabId)}
             >
               <RefreshCw size={12} />
             </Button>
@@ -405,7 +394,7 @@ export function ServerDetail({
               size="icon-xs"
               className="sdetail-act-btn"
               title={serverDetail.showHidden ? '隐藏隐藏文件' : '显示隐藏文件'}
-              onClick={() => toggleShowHidden(profileId)}
+              onClick={() => toggleShowHidden(tabId)}
             >
               {serverDetail.showHidden ? <EyeOff size={12} /> : <Eye size={12} />}
             </Button>
@@ -436,7 +425,7 @@ export function ServerDetail({
         onClick={(e) => {
           // Clear selection when clicking on empty area
           if (e.target === e.currentTarget || (e.target as HTMLElement).closest('.sdetail-file-empty')) {
-            clearSelection(profileId)
+            clearSelection(tabId)
           }
         }}
         onContextMenu={(e) => {
@@ -508,7 +497,7 @@ export function ServerDetail({
       {!isDesktopRuntime() && <EditorDialog />}
 
       {/* Context Menu */}
-      {ctx && (
+      {active && ctx && (
         <SftpContextMenu
           x={ctx.x}
           y={ctx.y}
@@ -519,7 +508,7 @@ export function ServerDetail({
 
       {/* Dialogs */}
       <InputDialog
-        open={newFileDialog}
+        open={active && newFileDialog}
         onOpenChange={setNewFileDialog}
         title="新建文件"
         label="文件名"
@@ -530,7 +519,7 @@ export function ServerDetail({
       />
 
       <InputDialog
-        open={newFolderPath !== null}
+        open={active && newFolderPath !== null}
         onOpenChange={(open) => !open && setNewFolderPath(null)}
         title="新建文件夹"
         label="文件夹名称"
@@ -541,7 +530,7 @@ export function ServerDetail({
       />
 
       <InputDialog
-        open={renameDialog !== null}
+        open={active && renameDialog !== null}
         onOpenChange={(open) => !open && setRenameDialog(null)}
         title="重命名"
         label="新名称"
@@ -558,7 +547,7 @@ export function ServerDetail({
       />
 
       <DeleteConfirmDialog
-        open={deleteConfirm !== null}
+        open={active && deleteConfirm !== null}
         onOpenChange={(open) => !open && setDeleteConfirm(null)}
         entries={deleteConfirm?.entries.map(toSftpEntry) || []}
         onConfirm={handleDelete}

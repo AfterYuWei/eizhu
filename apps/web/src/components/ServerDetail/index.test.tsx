@@ -65,7 +65,7 @@ it('右侧 SFTP 无需打开独立页面即可接收外部拖入并刷新上传�
   api.listFiles.mockResolvedValue({ path: '/home', entries: [{ path: '/home/inbox', name: 'inbox', is_dir: true, size: 0, mod_time: '' }] })
   await act(async () => {
     useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '测试服务器', sessionId: 'ssh', status: 'connected' }] })
-    await useServerDetailStore.getState().connect('server')
+    await useServerDetailStore.getState().connect('tab', 'server', 'ssh')
   })
   const folder = host.querySelector('[data-sftp-directory="/home/inbox"]')!
   const dataTransfer = { types: ['Files'], items: [{ kind: 'file' }], files: [] as File[], dropEffect: 'none' }
@@ -100,11 +100,11 @@ it('右侧文件连接失效后自动重连，失败后延迟重试并恢复原�
   api.listFiles.mockImplementation(async (_id: string, path: string) => ({ path, entries: [] }))
   await act(async () => {
     useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected', detailAttached: true }] })
-    await useServerDetailStore.getState().connect('server')
-    await useServerDetailStore.getState().listFiles('server', '/work')
+    await useServerDetailStore.getState().connect('tab', 'server', 'ssh')
+    await useServerDetailStore.getState().listFiles('tab', '/work')
   })
   api.createSession.mockRejectedValueOnce(new Error('暂时无法连接'))
-  await act(async () => useServerDetailStore.getState().markDisconnected('server'))
+  await act(async () => useServerDetailStore.getState().markDisconnected('tab'))
   await act(async () => vi.advanceTimersByTime(1000))
   expect(api.createSession).toHaveBeenCalledTimes(2)
   await act(async () => vi.advanceTimersByTime(1000))
@@ -113,7 +113,7 @@ it('右侧文件连接失效后自动重连，失败后延迟重试并恢复原�
   await act(async () => vi.advanceTimersByTime(1000))
   expect(api.createSession).toHaveBeenCalledTimes(3)
   expect(api.listFiles).toHaveBeenLastCalledWith('new-detail', '/work', false)
-  expect(useServerDetailStore.getState().getStatus('server')).toMatchObject({ status: 'connected', refCount: 1 })
+  expect(useServerDetailStore.getState().getStatus('tab')).toMatchObject({ status: 'connected', terminalId: 'ssh' })
 })
 
 it('新建文件夹遇到断线时保留输入和目标目录，恢复连接后由用户重新提交', async () => {
@@ -125,7 +125,7 @@ it('新建文件夹遇到断线时保留输入和目标目录，恢复连接后�
   api.mkdir.mockResolvedValueOnce(undefined)
   await act(async () => {
     useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected' }] })
-    await useServerDetailStore.getState().connect('server')
+    await useServerDetailStore.getState().connect('tab', 'server', 'ssh')
   })
   const selected = Array.from(host.querySelectorAll<HTMLElement>('.sdetail-file-row')).find((row) => row.textContent === 'project')!
   await act(async () => selected.click())
@@ -156,7 +156,7 @@ it('SSH 同 ID 重连的状态被批量渲染时仍自动恢复侧栏文件服�
   api.listFiles.mockImplementation(async (_id: string, path: string) => ({ path, entries: [] }))
   await act(async () => {
     useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected', detailAttached: true }] })
-    await useServerDetailStore.getState().connect('server')
+    await useServerDetailStore.getState().connect('tab', 'server', 'ssh')
   })
   await act(async () => {
     useSessionStore.getState().updateTabStatus('tab', 'reconnecting')
@@ -172,7 +172,7 @@ it('SSH 尚未恢复或侧栏已隐藏时不重连，最后一个所有者关闭
   api.listFiles.mockImplementation(async (_id: string, path: string) => ({ path, entries: [] }))
   await act(async () => {
     useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected', detailAttached: true }] })
-    await useServerDetailStore.getState().connect('server')
+    await useServerDetailStore.getState().connect('tab', 'server', 'ssh')
   })
   await act(async () => useSessionStore.getState().updateTabStatus('tab', 'reconnecting'))
   await act(async () => vi.advanceTimersByTime(60000))
@@ -186,7 +186,7 @@ it('SSH 尚未恢复或侧栏已隐藏时不重连，最后一个所有者关闭
   await act(async () => {
     root.render(<ServerDetail tabId="tab" profileId="server" profileName="测试服务器" host="example.test" port={22} username="user" active />)
   })
-  await act(async () => useServerDetailStore.getState().disconnect('server'))
+  await act(async () => useServerDetailStore.getState().disconnect('tab'))
   await act(async () => vi.advanceTimersByTime(60000))
   expect(api.createSession).toHaveBeenCalledTimes(1)
 })
@@ -196,17 +196,17 @@ it('终端先上报目录时，等待文件服务就绪后自动定位，并在�
   api.listFiles.mockImplementation((_id: string, path: string) => Promise.resolve({ path, entries: [] }))
   await act(async () => {
     useSessionStore.setState({ tabs: [{ id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected', cwd: '/root' }] })
-    await useServerDetailStore.getState().connect('server')
+    await useServerDetailStore.getState().connect('tab', 'server', 'ssh')
   })
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/root')
+  expect(useServerDetailStore.getState().getStatus('tab').currentPath).toBe('/root')
   expect(host.querySelector('button[title="自动跟随已开启：点击关闭"]')).not.toBeNull()
   await act(async () => useSessionStore.getState().updateTabCwd('tab', '/srv/项目 files'))
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/srv/项目 files')
+  expect(useServerDetailStore.getState().getStatus('tab').currentPath).toBe('/srv/项目 files')
 
-  await act(async () => useServerDetailStore.getState().markDisconnected('server'))
+  await act(async () => useServerDetailStore.getState().markDisconnected('tab'))
   await act(async () => useSessionStore.getState().updateTabCwd('tab', '/root'))
-  await act(async () => useServerDetailStore.getState().ensureConnected('server'))
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/root')
+  await act(async () => useServerDetailStore.getState().ensureConnected('tab'))
+  expect(useServerDetailStore.getState().getStatus('tab').currentPath).toBe('/root')
 })
 
 it('同一服务器只跟随可见终端，切换回侧栏会定位，手动浏览和关闭跟随后保留目录', async () => {
@@ -218,26 +218,28 @@ it('同一服务器只跟随可见终端，切换回侧栏会定位，手动浏�
       { id: 'tab', profileId: 'server', profileName: '服务器', sessionId: 'ssh', status: 'connected', cwd: '/root' },
       { id: 'other', profileId: 'server', profileName: '服务器', sessionId: 'other-ssh', status: 'connected', cwd: '/srv' },
     ] })
-    await useServerDetailStore.getState().connect('server')
+    await useServerDetailStore.getState().connect('tab', 'server', 'ssh')
+    await useServerDetailStore.getState().connect('other', 'server', 'other-ssh')
     renderTabs(true)
   })
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/root')
+  expect(useServerDetailStore.getState().getStatus('tab').currentPath).toBe('/root')
   await act(async () => useSessionStore.getState().updateTabCwd('other', '/tmp'))
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/root')
+  expect(useServerDetailStore.getState().getStatus('tab').currentPath).toBe('/root')
   await act(async () => renderTabs(false))
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/tmp')
+  expect(useServerDetailStore.getState().getStatus('other').currentPath).toBe('/tmp')
 
+  expect(useServerDetailStore.getState().getStatus('tab').currentPath).toBe('/root')
   const visible = host.querySelector<HTMLElement>('[aria-hidden="false"]')!
   await act(async () => visible.querySelector<HTMLButtonElement>('button[title="自动跟随已开启：点击关闭"]')!.click())
   await act(async () => useSessionStore.getState().updateTabCwd('other', '/var'))
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/tmp')
+  expect(useServerDetailStore.getState().getStatus('other').currentPath).toBe('/tmp')
   await act(async () => visible.querySelector<HTMLButtonElement>('button[title="自动跟随已关闭：点击开启"]')!.click())
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/var')
+  expect(useServerDetailStore.getState().getStatus('other').currentPath).toBe('/var')
 
   await act(async () => visible.querySelector<HTMLElement>('.sdetail-file-row')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
   expect(useSidebarDetailStore.getState().getDetail('other').followShellCwd).toBe(false)
   await act(async () => useSessionStore.getState().updateTabCwd('other', '/etc'))
-  expect(useServerDetailStore.getState().getStatus('server').currentPath).toBe('/')
+  expect(useServerDetailStore.getState().getStatus('other').currentPath).toBe('/')
 })
 
 it('服务器侧栏在连接、读取和刷新目录期间显示进度，结束后恢复空目录或错误', async () => {
@@ -246,7 +248,7 @@ it('服务器侧栏在连接、读取和刷新目录期间显示进度，结束�
   api.createSession.mockReturnValue(connection.promise)
   api.listFiles.mockReturnValue(listing.promise)
   let pending!: Promise<void>
-  await act(async () => { pending = useServerDetailStore.getState().connect('server') })
+  await act(async () => { pending = useServerDetailStore.getState().connect('tab', 'server', 'ssh') })
   expect(host.querySelector('[role="progressbar"]')?.getAttribute('aria-label')).toBe('正在连接服务器文件服务')
   await act(async () => {
     connection.resolve({ session_id: 'detail', status: 'connected', home_dir: '/' })
@@ -259,7 +261,7 @@ it('服务器侧栏在连接、读取和刷新目录期间显示进度，结束�
   expect(host.textContent).toContain('空文件夹')
   const refresh = deferred<Awaited<ReturnType<typeof import('@/api/serverDetail').serverDetailApi.listFiles>>>()
   api.listFiles.mockReturnValue(refresh.promise)
-  await act(async () => { pending = useServerDetailStore.getState().refresh('server') })
+  await act(async () => { pending = useServerDetailStore.getState().refresh('tab') })
   expect(host.querySelector('[role="progressbar"]')).not.toBeNull()
   await act(async () => { refresh.reject(new Error('读取目录失败')); await pending })
   expect(host.querySelector('[role="progressbar"]')).toBeNull()

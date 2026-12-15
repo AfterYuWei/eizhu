@@ -111,6 +111,21 @@ export async function verifyCompletionUi(
     await wait(() => js<boolean>(`return document.querySelector('.sdetail-pane[aria-hidden="false"] [role="status"]')?.textContent.includes('自动重连')`), 'inspector detects closed SFTP channel')
     await wait(() => js<boolean>(`return !document.querySelector('.sdetail-pane[aria-hidden="false"] .sdetail-file-error')&&document.querySelector('.sdetail-pane[aria-hidden="false"] .sdetail-file-path')?.textContent==='/tmp/stage3-project'&&document.querySelector('.sdetail-pane[aria-hidden="false"] .sdetail-file-area')?.getAttribute('aria-busy')==='false'`), 'inspector automatically reconnects at original directory')
     await capture('server-detail-auto-reconnected.png')
+    const splitShortcut = (key: string) => js(`document.dispatchEvent(new KeyboardEvent('keydown',{key:d,ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}))`, key)
+    await splitShortcut('h')
+    await wait(() => js<boolean>(`return document.querySelector('.pane-inspector .sdetail-file-path')?.textContent==='/tmp/stage3-project' && document.querySelector('.pane-inspector')?.checkVisibility()`), 'SFTP floats over split terminal')
+    // Entering split mode also animates the navigation sidebar closed.
+    await wait(() => js<boolean>(`return document.querySelector('.shell-sidebar-space.is-collapsed')?.getBoundingClientRect().width === 0`), 'split sidebar animation settled')
+    const paneWidth = await js<number>(`return document.querySelector('.term-pane').clientWidth`)
+    await js(`document.querySelector('.pane-inspector [aria-label="最小化工具窗口"]').click()`)
+    await wait(() => js<boolean>(`return !document.querySelector('.pane-inspector')?.checkVisibility()`), 'minimize floating SFTP')
+    assert.equal(await js(`return document.querySelector('.term-pane').clientWidth`), paneWidth)
+    await js(`document.querySelector('.pane-tools [aria-label="打开 SFTP"]').click()`)
+    await wait(() => js<boolean>(`return document.querySelector('.pane-inspector')?.checkVisibility() && document.querySelector('.pane-inspector .sdetail-file-path')?.textContent==='/tmp/stage3-project'`), 'restore floating directory')
+    await capture('server-detail-floating.png')
+    await js(`document.querySelector('.shell-tab [data-pane]:last-child').click()`)
+    await splitShortcut('w')
+    await wait(() => js<boolean>(`return !document.querySelector('.pane-inspector') && document.querySelector('.pane-inspector-docked .sdetail-file-path')?.checkVisibility()`), 'single terminal restores docked SFTP')
     await js(`document.querySelector('.shell-inspector:not([hidden]) button[aria-label="关闭右侧栏"]').click()`)
     let cases = 0
     for (const command of [

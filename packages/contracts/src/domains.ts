@@ -143,7 +143,7 @@ export interface DomainOperations {
   'profile.testNew': { input: { request: ProfileCreateRequest }; output: ProfileTestResult }
   'profile.update': { input: { id: string; request: ProfileUpdateRequest }; output: Profile }
   'serverDetail.create': {
-    input: { profileId: string }
+    input: { profileId: string; terminalId: string }
     output: { session_id: string; status: string; home_dir?: string }
   }
   'serverDetail.close': { input: { sessionId: string }; output: void }

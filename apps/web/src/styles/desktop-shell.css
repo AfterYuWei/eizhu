@@ -201,6 +201,16 @@
 .desktop-shell .shell-tab-scroll::-webkit-scrollbar { display: none; }
 .desktop-shell .shell-tab-list { display: flex; align-items: center; gap: 4px; width: max-content; padding: 3px; }
 .desktop-shell .shell-tab { display: flex; align-items: center; flex: 0 0 auto; width: max(216px, calc(var(--sans-size) * 15)); max-width: calc(100cqi - 42px); border-radius: var(--r); color: color-mix(in srgb, var(--fg) 50%, var(--surface-app)); transition: background 120ms, color 120ms, box-shadow 120ms; }
+.desktop-shell .shell-workspace-tabs .shell-tab { width: max-content; min-width: min(120px, 100cqi - 42px); max-width: min(200px, 100cqi - 42px); }
+.desktop-shell .shell-workspace-tabs .shell-tab.is-group { min-width: min(240px, 100cqi - 42px); max-width: min(360px, 100cqi - 42px); }
+.shell-tab-member { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.shell-tab-member > svg { width: 14px; height: 14px; }
+.shell-tab.is-group .shell-tab-member { flex: 1 1 auto; color: var(--fg-3); }
+.shell-tab.is-group .shell-tab-member + .shell-tab-member { border-left: 1px solid var(--edge-soft); padding-left: 8px; margin-left: 2px; }
+.shell-tab.is-group.is-active .shell-tab-member.is-focused,
+.shell-tab.is-group .shell-tab-member:hover { color: var(--fg); }
+.shell-tab.is-group.is-active .shell-tab-member.is-focused { font-weight: 600; }
+.desktop-shell .shell-tab-more { padding: 0 4px; height: 24px; color: inherit; font: inherit; }
 .desktop-shell .shell-tab:hover { background: var(--shell-hover); }
 .desktop-shell .shell-tab.is-active { background: var(--shell-selected); box-shadow: none; color: var(--fg); }
 .desktop-shell .shell-tab-select { flex: 1; flex-shrink: 1; min-width: 0; min-height: 32px; height: auto; gap: 6px; padding: 4px 8px 4px 12px; justify-content: flex-start; font: inherit; color: inherit; background: transparent; }
@@ -250,10 +260,8 @@
 .desktop-shell .shell-page { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
 .desktop-shell .shell-page[hidden] { display: none; }
 .desktop-shell .term-workspace:not(.is-split) .term-pane-card { border: 0; border-radius: 0; box-shadow: none; }
-.desktop-shell .term-workspace:not(.is-split) .term-pane-card::before { display: none; }
-.desktop-shell .term-pane-card.is-draft { padding: 0; background: var(--surface-workspace); }
-.desktop-shell .term-pane-card.is-draft::before { display: none; }
-.desktop-shell .term-wrap:has(.term-workspace.is-split) { margin: 0 8px 8px; }
+.desktop-shell .term-pane-card.is-draft { --term-bg: var(--surface-workspace); --shell-terminal-fg: var(--fg); padding: 0; background: var(--surface-workspace); }
+.desktop-shell .term-wrap:has(.term-workspace.is-split) { margin: 8px; }
 .desktop-shell .term-wrap.terminal-layout > .term-workspace { overflow: hidden; }
 .desktop-shell .sftp-root, .desktop-shell .vault-view { background: var(--surface-panel); }
 .desktop-shell .sftp-pane { border-radius: 0; }
@@ -357,3 +365,50 @@ body:has(.desktop-shell) .shell-account-menu {
   min-width: 220px;
   max-width: calc(100vw - 24px);
 }
+
+/* Split tools float within the terminal canvas, without changing PTY geometry. */
+.pane-tools {
+  position: absolute; right: 12px; top: 8px; z-index: 12;
+  display: flex; gap: 2px; padding: 3px; border-radius: var(--r-lg);
+  background: var(--surface-panel); box-shadow: var(--shadow-floating);
+  opacity: 0; pointer-events: none; transition: opacity 120ms;
+}
+.term-pane:hover .pane-tools, .pane-tools:focus-within { opacity: 1; pointer-events: auto; }
+.desktop-shell .pane-tools .shell-icon-button { width: 28px; height: 28px; }
+.pane-inspector-docked { display: contents; }
+.pane-inspector {
+  position: absolute; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface-panel); color: var(--fg); border-radius: 14px;
+  box-shadow: var(--shadow-modal); outline: 1px solid var(--edge-soft);
+  -webkit-app-region: no-drag;
+}
+.desktop-shell .pane-inspector > .shell-inspector {
+  width: 100% !important; max-width: none; flex: 1; margin: 0; border-radius: 0;
+}
+.pane-inspector .shell-resizer, .pane-inspector .shell-inspector-heading { display: none; }
+.pane-inspector .ai-inspector > .shell-inspector-heading {
+  display: flex; justify-content: flex-end; height: 32px; min-height: 32px; padding: 0 8px;
+}
+.pane-inspector .ai-host-name, .pane-inspector .shell-inspector-switch { display: none; }
+.pane-inspector-bar {
+  flex: none; display: flex; align-items: center; gap: 3px;
+  height: 40px; padding: 0 8px; border-bottom: 1px solid var(--edge-soft);
+  touch-action: none; cursor: grab; user-select: none;
+}
+.pane-inspector-bar:active { cursor: grabbing; }
+.pane-inspector-grip { color: var(--fg-4); padding: 4px 0; }
+.pane-inspector-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.desktop-shell .pane-inspector-bar button { height: 26px; padding: 0 7px; font-size: 12px; cursor: pointer; }
+.desktop-shell .pane-inspector-bar .shell-icon-button { width: 26px; padding: 0; }
+.pane-inspector-bar button[aria-pressed=true] { background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); }
+.pane-inspector .sdetail-hdr-name { display: none; }
+.pane-inspector .sdetail-hdr { padding-block: 8px 0; }
+.pane-inspector-edge { position: absolute; z-index: 10; touch-action: none; }
+.pane-inspector-edge:is([data-edge=n], [data-edge=s]) { left: 10px; right: 10px; height: 5px; }
+.pane-inspector-edge:is([data-edge=w], [data-edge=e]) { top: 10px; bottom: 10px; width: 5px; }
+.pane-inspector-edge[data-edge^=n] { top: 0; }
+.pane-inspector-edge[data-edge^=s] { bottom: 0; }
+.pane-inspector-edge[data-edge$=e] { right: 0; }
+.pane-inspector-edge[data-edge$=w] { left: 0; }
+.pane-inspector-edge:is([data-edge=nw], [data-edge=ne], [data-edge=sw], [data-edge=se]) { width: 12px; height: 12px; }
+@media (prefers-reduced-motion: reduce) { .pane-tools { transition: none; } }

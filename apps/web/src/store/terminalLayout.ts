@@ -1,67 +1,102 @@
-import { create } from 'zustand';
-import { useSessionStore } from './session';
-import { terminalActions } from '@/lib/terminalActions';
-import { leaves,replaceLeaf,pruneTree,setRatio,type SplitTree,type SplitAxis } from '@/lib/terminalLayout';
+import { create } from 'zustand'
+import { useSessionStore } from './session'
+import { terminalActions } from '@/lib/terminalActions'
+import { leaves, replaceLeaf, pruneTree, setRatio, type SplitTree, type SplitAxis } from '@/lib/terminalLayout'
+
+interface TerminalWorkspace {
+  tree: SplitTree
+  focusedId: string
+  maximizedId: string | null
+}
+
 interface LayoutState {
-    tree: SplitTree | null;
-    focusedId: string | null;
-    maximizedId: string | null;
-    split: (axis: SplitAxis) => void;
-    focusNext: (direction: number) => void;
-    maximize: () => void;
-    merge: () => void;
-    resize: (id: string, ratio: number) => void;
+  workspaces: TerminalWorkspace[]
+  tree: SplitTree | null
+  focusedId: string | null
+  maximizedId: string | null
+  split: (axis: SplitAxis) => void
+  focusNext: (direction: number) => void
+  maximize: () => void
+  merge: () => void
+  resize: (id: string, ratio: number) => void
 }
-let mutating = false;
-// Terminal tabs and splits belong to this run only; never restore saved server references.
+
+function single(tabId: string): TerminalWorkspace {
+  return { tree: { type: 'leaf', tabId }, focusedId: tabId, maximizedId: null }
+}
+
+// Keep the active view and the ordered tab strip in the same store update.
+function layout(workspaces: TerminalWorkspace[], activeId: string | null) {
+  const current = workspaces.find((item) => item.focusedId === activeId)
+  return { workspaces, tree: current?.tree ?? null, focusedId: current?.focusedId ?? null, maximizedId: current?.maximizedId ?? null }
+}
+
 export const useTerminalLayoutStore = create<LayoutState>((set, get) => ({
-    tree: null, focusedId: null, maximizedId: null,
-    split: (axis) => {
-        syncTerminalLayout();
-        const { tree, focusedId } = get();
-        const active = useSessionStore.getState().tabs.find((tab) => tab.id === focusedId);
-        if (!tree || !active)
-            throw new Error('请先选择一个终端标签');
-        if (leaves(tree).length >= 4)
-            throw new Error('每个布局最多四个窗格');
-        mutating = true;
-        const newId = useSessionStore.getState().openDraftTab();
-        mutating = false;
-        set({ tree: replaceLeaf(tree, active.id, { type: 'split', id: crypto.randomUUID(), axis, ratio: 0.5, first: { type: 'leaf', tabId: active.id }, second: { type: 'leaf', tabId: newId } }), focusedId: newId, maximizedId: null });
-    },
-    focusNext: (direction) => {
-        const { tree, focusedId } = get(), ids = leaves(tree);
-        if (!ids.length)
-            return;
-        const id = ids[(ids.indexOf(focusedId ?? '') + direction + ids.length) % ids.length];
-        set({ focusedId: id, ...(get().maximizedId ? { maximizedId: id } : {}) });
-        useSessionStore.getState().setActiveTab(id);
-        terminalActions(id)?.focus();
-    },
-    maximize: () => set({ maximizedId: get().maximizedId ? null : get().focusedId }),
-    merge: () => { const id = get().focusedId; if (id)
-        set({ tree: { type: 'leaf', tabId: id }, maximizedId: null }); },
-    resize: (id, ratio) => { const tree = get().tree; if (tree && Number.isFinite(ratio))
-        set({ tree: setRatio(tree, id, ratio) }); },
-}));
-function syncTerminalLayout() {
-    if (mutating)
-        return;
-    const sessions = useSessionStore.getState(), layout = useTerminalLayoutStore.getState();
-    const active = sessions.tabs.find((tab) => tab.id === sessions.activeTabId);
-    const allowed = new Set(sessions.tabs.map((tab) => tab.id));
-    let tree = pruneTree(layout.tree, allowed);
-    if (active && !leaves(tree).includes(active.id)) {
-        tree = tree && layout.focusedId && leaves(tree).includes(layout.focusedId)
-            ? replaceLeaf(tree, layout.focusedId, { type: 'leaf', tabId: active.id }) : { type: 'leaf', tabId: active.id };
-    }
-    const focusedId = active?.id ?? (allowed.has(layout.focusedId ?? '') ? layout.focusedId : leaves(tree)[0] ?? null);
-    if (tree !== layout.tree || focusedId !== layout.focusedId)
-        useTerminalLayoutStore.setState({ tree, focusedId, maximizedId: layout.maximizedId && active ? active.id : null });
-}
-useSessionStore.subscribe((state, previous) => { if (state.tabs !== previous.tabs || state.activeTabId !== previous.activeTabId) {
-    syncTerminalLayout();
-} });
+  ...layout([], null),
+  split: (axis) => {
+    const { tree, focusedId, workspaces } = get()
+    if (!tree || !focusedId) throw new Error('请先选择一个终端标签')
+    if (leaves(tree).length >= 4) throw new Error('每个布局最多四个窗格')
+    const newId = useSessionStore.getState().openDraftTab()
+    const next = replaceLeaf(tree, focusedId, {
+      type: 'split', id: crypto.randomUUID(), axis, ratio: 0.5,
+      first: { type: 'leaf', tabId: focusedId }, second: { type: 'leaf', tabId: newId },
+    })
+    set(layout(workspaces.map((item) => item.tree === tree
+      ? { tree: next, focusedId: newId, maximizedId: null } : item), newId))
+  },
+  focusNext: (direction) => {
+    const { tree, focusedId } = get()
+    if (!focusedId) return
+    const ids = leaves(tree)
+    const id = ids[(ids.indexOf(focusedId) + direction + ids.length) % ids.length]
+    useSessionStore.getState().setActiveTab(id)
+    terminalActions(id)?.focus()
+  },
+  maximize: () => {
+    const { workspaces, tree, maximizedId, focusedId } = get()
+    if (tree?.type !== 'split') return
+    set(layout(workspaces.map((item) => item.tree === tree
+      ? { ...item, maximizedId: maximizedId ? null : focusedId } : item), focusedId))
+  },
+  merge: () => {
+    const { workspaces, tree, focusedId } = get()
+    set(layout(workspaces.flatMap((item) => item.tree === tree ? leaves(tree).map(single) : item), focusedId))
+  },
+  resize: (id, ratio) => {
+    const { workspaces, tree, focusedId } = get()
+    if (!tree || !Number.isFinite(ratio)) return
+    set(layout(workspaces.map((item) => item.tree === tree
+      ? { ...item, tree: setRatio(tree, id, ratio) } : item), focusedId))
+  },
+}))
+
+useSessionStore.subscribe(({ tabs, activeTabId }, previous) => {
+  if (activeTabId === previous.activeTabId && tabs.length === previous.tabs.length &&
+      (tabs === previous.tabs || tabs.every((tab, i) => tab.id === previous.tabs[i].id))) return
+
+  const { workspaces, tree } = useTerminalLayoutStore.getState()
+  const remaining = new Set(tabs.map((tab) => tab.id))
+  const closedActive = previous.activeTabId && !remaining.has(previous.activeTabId)
+  const next: TerminalWorkspace[] = []
+  let active = closedActive ? null : activeTabId
+  for (const item of workspaces) {
+    const pruned = pruneTree(item.tree, remaining)
+    if (!pruned) continue
+    const ids = leaves(pruned)
+    ids.forEach((id) => remaining.delete(id))
+    const remembered = ids.includes(item.focusedId) ? item.focusedId : ids[0]
+    const focusedId = active && ids.includes(active) ? active : remembered
+    if (closedActive && item.tree === tree) active = focusedId
+    next.push({ tree: pruned, focusedId, maximizedId: pruned.type === 'split' && item.maximizedId ? focusedId : null })
+  }
+  for (const id of remaining) next.push(single(id))
+  // Session order differs from workspace order when a split was added to an older tab.
+  if (closedActive && !active) active = next.at(-1)?.focusedId ?? null
+  useTerminalLayoutStore.setState(layout(next, active))
+  if (active !== activeTabId) useSessionStore.setState({ activeTabId: active })
+})
+
 export function resetTerminalLayout() {
-    useTerminalLayoutStore.setState(useTerminalLayoutStore.getInitialState(), true);
+  useTerminalLayoutStore.setState(useTerminalLayoutStore.getInitialState(), true)
 }

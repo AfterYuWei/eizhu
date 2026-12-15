@@ -659,3 +659,43 @@ it('自动发现新版后直接下载，显示进度与速度，确认重启时�
     capabilities.mockRestore()
   }
 })
+
+it('分屏窗口独立开关，切换工作区和还原单屏保留 AI 节点', async () => {
+  await render()
+  await act(async () => executeDesktopAction('open-ai'))
+  const first = host.querySelector('.ai-inspector')!
+  await act(async () => {
+    useTerminalLayoutStore.getState().split('horizontal')
+    useSessionStore.setState(({ tabs }) => ({ tabs: tabs.map((tab) => ({ ...tab, profileName: '服务器', profileId: 'p' })) }))
+  })
+  const other = useSessionStore.getState().activeTabId!
+  const visible = () => [...host.querySelectorAll<HTMLElement>('.pane-inspector:not([hidden])')]
+  expect(visible()).toHaveLength(1)
+  expect(visible()[0].contains(first)).toBe(true)
+  expect(host.querySelector('[aria-label="右侧栏"]')).toBeNull()
+  await act(async () => executeDesktopAction('open-ai'))
+  expect(visible()).toHaveLength(2)
+  expect(visible()[1].textContent).toContain('服务器 (2)')
+  const second = visible()[1].querySelector('.ai-inspector')!
+  await act(async () => [...visible()[1].querySelectorAll('button')].find(b => b.textContent === 'SFTP')!.click())
+  expect(second.hasAttribute('hidden')).toBe(true)
+  expect(visible()[1].querySelector('[data-inspector-open="true"]')).not.toBeNull()
+  await act(async () => useSessionStore.getState().setActiveTab('a'))
+  expect(visible()).toHaveLength(2)
+  await act(async () => visible()[0].querySelector<HTMLButtonElement>('[aria-label="最小化工具窗口"]')!.click())
+  expect(visible()).toHaveLength(1)
+  await act(async () => executeDesktopAction('open-ai'))
+  expect(visible()[0].contains(first)).toBe(true)
+  await act(async () => { useSessionStore.getState().openDraftTab() })
+  expect(visible()).toHaveLength(0)
+  await act(async () => useSessionStore.getState().setActiveTab(other))
+  expect(visible()).toHaveLength(2)
+  await act(async () => useTerminalLayoutStore.getState().maximize())
+  expect(visible()).toHaveLength(1)
+  expect(visible()[0].contains(second)).toBe(true)
+  await act(async () => useTerminalLayoutStore.getState().merge())
+  expect(visible()).toHaveLength(0)
+  await act(async () => useSessionStore.getState().setActiveTab('a'))
+  expect(host.querySelector('.ai-inspector:not([hidden])')).toBe(first)
+  expect(host.querySelector('[aria-label="右侧栏"]')?.getAttribute('aria-expanded')).toBe('true')
+})

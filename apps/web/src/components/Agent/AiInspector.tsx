@@ -107,6 +107,7 @@ export function AiInspector({
   tabId,
   open,
   overlay,
+  floating,
   onClose,
   onChoose,
   onOpenTab,
@@ -114,6 +115,7 @@ export function AiInspector({
   tabId: string
   open: boolean
   overlay: boolean
+  floating?: boolean
   onClose: () => void
   onChoose: () => void
   onOpenTab?: (tabId: string) => void
@@ -983,7 +985,7 @@ export function AiInspector({
                 <TooltipTrigger asChild>
                   <DropdownMenuTrigger asChild>
                     <Button
-                      id={open ? 'ai-permission-picker' : undefined}
+                      id={open && !floating ? 'ai-permission-picker' : undefined}
                       variant="ghost"
                       className="ai-permission-picker"
                       data-permission={mode.value}
@@ -1054,7 +1056,7 @@ export function AiInspector({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <SelectTrigger
-                    id={open ? 'ai-agent-picker' : undefined}
+                    id={open && !floating ? 'ai-agent-picker' : undefined}
                     className="ai-agent-picker"
                     aria-label={agent ? '选择Agent：' + agent.label : '选择Agent'}
                   >
@@ -1102,7 +1104,7 @@ export function AiInspector({
             >
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <SelectTrigger id={open ? 'ai-chat-model' : undefined} className="ai-model-picker" aria-label="选择模型">
+                  <SelectTrigger id={open && !floating ? 'ai-chat-model' : undefined} className="ai-model-picker" aria-label="选择模型">
                     <SelectValue placeholder="模型" />
                   </SelectTrigger>
                 </TooltipTrigger>

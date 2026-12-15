@@ -405,7 +405,7 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
     await call('session.complete', { id, requestId: 'cwd-git', generatorId: 'git-branches', params: {} })
     assert.ok(commands.some((c) => c.startsWith("cd -- '/tmp/stage3-project' && git ")))
     step('binary-completion-passed')
-    const detail = await call<{ session_id: string }>('serverDetail.create', { profileId: direct })
+    const detail = await call<{ session_id: string }>('serverDetail.create', { profileId: direct, terminalId: id })
     const info = await call<{ hostname: string }>('serverDetail.getInfo', { sessionId: detail.session_id }),
       metrics = await call<{ cpu: number }>('serverDetail.getSummary', { sessionId: id })
     assert.equal(info.hostname, 'stage3-synthetic')
@@ -433,7 +433,7 @@ export async function verifyStage3(window: BrowserWindow, runtime: RuntimeHost, 
       sessionId: detail.session_id, path: sidebarDirectory, showHidden: false,
     })
     assert.deepEqual(refreshed.entries.map((entry) => entry.name), [folder])
-    const expired = await call<{ session_id: string }>('serverDetail.create', { profileId: direct })
+    const expired = await call<{ session_id: string }>('serverDetail.create', { profileId: direct, terminalId: id })
     await call('serverDetail.close', { sessionId: expired.session_id })
     const forbiddenPath = `${sidebarDirectory}/invalid`
     for (const sessionId of [id, expired.session_id])

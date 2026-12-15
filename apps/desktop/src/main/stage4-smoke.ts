@@ -699,7 +699,7 @@ export async function verifyStage4(
     try {
       await wait(async () => (await call<Array<{ id: string; status: string }>>('session.list'))
         .find((item) => item.id === terminal.session_id && item.status === 'connected'))
-      const detail = await call<{ session_id: string }>('serverDetail.create', { profileId })
+      const detail = await call<{ session_id: string }>('serverDetail.create', { profileId, terminalId: terminal.session_id })
       try {
         const result = await call<{ tasks: Array<{ id: string }> }>('sftp.downloadToLocal', {
           sessionId: detail.session_id, localSessionId: localId, paths: [source + '/binary'],

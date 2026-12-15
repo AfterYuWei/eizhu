@@ -341,7 +341,7 @@ export const ssh = {
   'tunnel.stop': { input: byId, output: ready },
   'tunnel.statuses': { input: empty, output: z.array(tunnelStatusSchema).max(128) },
   'serverDetail.create': {
-    input: z.strictObject({ profileId: id }),
+    input: z.strictObject({ profileId: id, terminalId: id }),
     output: response.extend({ home_dir: z.string().optional() }),
   },
   'serverDetail.close': { input: z.strictObject({ sessionId: id }), output: ready },

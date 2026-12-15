@@ -36,6 +36,8 @@ import { AccountMenu } from './AccountMenu'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { WorkspaceContent } from './WorkspaceContent'
 import { useWorkspaceViewStore } from '@/store/workspaceView'
+import { geometry } from '@/lib/terminalLayout'
+import { PaneInspector, type PaneTool, type ToolBounds } from './PaneInspector'
 import { ServerInspector } from './ServerInspector'
 import { ServerStatusBar } from './ServerStatusBar'
 import { AiInspector } from '@/components/Agent/AiInspector'
@@ -49,7 +51,9 @@ export function Layout() {
   const { activePage, openSftp, openVault, openPortMapping } = useWorkspaceViewStore()
   const { sidebarWidth, setSidebarWidth, terminalTheme, updateChannel } = useSettingsStore()
   const theme = useResolvedTheme()
-  const splitActive = useTerminalLayoutStore((s) => s.tree?.type === 'split')
+  const { tree, maximizedId } = useTerminalLayoutStore()
+  const splitActive = tree?.type === 'split'
+  const panes = splitActive ? geometry(tree).panes : []
   const { collapsed: sidebarHidden, toggle: toggleSidebarVisibility, collapse: collapseSidebar, expand: expandSidebar } = useSplitSidebar(splitActive)
   const [sidebarButtonMotion, setSidebarButtonMotion] = useState(false)
   const resizeSidebar = useCallback((width: number) => {
@@ -71,17 +75,21 @@ export function Layout() {
   const [snippetsOpen, setSnippetsOpen] = useState(false)
   const [snippetQuick, setSnippetQuick] = useState<{ target: SnippetTarget | null } | null>(null)
   const [profileForm, setProfileForm] = useState<{ presetGroupId?: string } | null>(null)
-  const openProfileForm = useCallback((presetGroupId?: string) => setProfileForm({ presetGroupId }), [])
+  const openProfileForm = useCallback((presetGroupId?: string) => setProfileForm({ presetGroupId }), [setProfileForm])
   const settingsPage = useDesktopShellStore((s) => s.settingsPage)
   const settingsBackupFiles = useDesktopShellStore((s) => s.settingsBackupFiles)
   const settingsTab = settingsPage ?? 'appearance'
   const settingsOpen = settingsPage !== null
-  const [rightSidebar, setRightSidebar] = useState<'choose' | 'sftp' | null>(null)
-  const [aiTabs, setAiTabs] = useState<Record<string, boolean>>({})
-  const openTabAi = useCallback((tabId: string) => {
-    setAiTabs((current) => ({ ...current, [tabId]: true }))
-    setRightSidebar(null)
+  const [tools, setTools] = useState<Record<string, { mode: PaneTool | 'choose' | null; aiVisited: boolean }>>({})
+  const [stack, setStack] = useState<string[]>([])
+  const front = useCallback((id: string) => {
+    setStack((current) => current.at(-1) === id ? current : [...current.filter((item) => item !== id), id])
   }, [])
+  const changeTool = useCallback((id: string, mode: PaneTool | 'choose' | null) => {
+    setTools((current) => ({ ...current, [id]: { mode, aiVisited: mode === 'ai' || Boolean(current[id]?.aiVisited) } }))
+    if (mode) front(id)
+  }, [front])
+  const openTabAi = useCallback((tabId: string) => changeTool(tabId, 'ai'), [changeTool])
   const askAi = useCallback((tabId: string, text: string) => {
     const sessions = useSessionStore.getState()
     const tab = sessions.tabs.find((item) => item.id === tabId)
@@ -92,6 +100,8 @@ export function Layout() {
   }, [openTabAi])
   const setInspectorWidth = useDesktopShellStore(s => s.setInspectorWidth)
   const [workspaceWidth, setWorkspaceWidth] = useState(window.innerWidth)
+  const body = useRef<HTMLDivElement>(null)
+  const [bounds, setBounds] = useState<ToolBounds>({ left: 0, top: 0, width: 0, height: 0 })
   const workspace = useRef<HTMLDivElement>(null)
   const sessionView = useRef<HTMLDivElement>(null)
   const settingsReturnFocus = useRef<HTMLElement | null>(null)
@@ -108,8 +118,8 @@ export function Layout() {
   const { fetchProfiles, fetchGroups } = useProfileStore()
   const activeTab = tabs.find((tab) => tab.id === activeTabId)
   const terminal = activePage === 'terminal' && Boolean(activeTab?.profileId)
-  const activeAi = !rightSidebar && activeTab && aiTabs[activeTab.id]
-  const rightSidebarVisible = Boolean(rightSidebar || activeAi) && !settingsOpen && terminal
+  const rightSidebar = activeTabId ? tools[activeTabId]?.mode : null
+  const rightSidebarVisible = !splitActive && Boolean(rightSidebar) && !settingsOpen && terminal
   const sidebarOverlay = workspaceWidth < inspectorWidth + 480 + 8
   const terminalThemeId = resolveTerminalThemeId(terminalTheme, theme)
   const terminalPalette = getTerminalThemeMeta(terminalThemeId)
@@ -141,16 +151,25 @@ export function Layout() {
   useEffect(() => { void fetchProfiles(); void fetchGroups() }, [fetchProfiles, fetchGroups])
   useEffect(() => {
     const measure = () => {
-      if (workspace.current) setWorkspaceWidth(workspace.current.clientWidth)
+      if (!workspace.current || !body.current) return
+      setWorkspaceWidth(workspace.current.clientWidth)
+      const area = workspace.current.getBoundingClientRect()
+      const canvas = body.current.getBoundingClientRect()
+      setBounds({ left: canvas.left - area.left, top: canvas.top - area.top, width: canvas.width, height: canvas.height })
     }
     measure()
     const observer = new ResizeObserver(measure)
     if (workspace.current) observer.observe(workspace.current)
+    if (body.current) observer.observe(body.current)
     return () => observer.disconnect()
   }, [])
   useEffect(() => {
     const live = new Set(tabs.map((tab) => tab.id))
     knownTabs.current.forEach((id) => { if (!live.has(id)) useSidebarDetailStore.getState().clearTab(id) })
+    if ([...knownTabs.current].some((id) => !live.has(id))) {
+      setTools((items) => Object.fromEntries(Object.entries(items).filter(([id]) => live.has(id))))
+      setStack((items) => items.filter((id) => live.has(id)))
+    }
     knownTabs.current = live
   }, [tabs])
   useEffect(() => {
@@ -235,34 +254,45 @@ export function Layout() {
           <WorkspaceTabs />
           <div className="shell-workspace-actions" data-eizhu-drag-region={desktop || undefined}>
             <TerminalSplitMenu iconOnly />
-            {terminal && <ShellIconButton label="右侧栏" aria-expanded={rightSidebarVisible} aria-controls="desktop-right-sidebar" aria-pressed={rightSidebarVisible} onClick={() => {
-              if (activeAi && activeTab) setAiTabs(current => ({ ...current, [activeTab.id]: false }))
-              else setRightSidebar(value => value === null ? 'choose' : null)
+            {terminal && activeTab && !splitActive && <ShellIconButton label="右侧栏" aria-expanded={rightSidebarVisible} aria-controls="desktop-right-sidebar" aria-pressed={rightSidebarVisible} onClick={() => {
+              changeTool(activeTab.id, rightSidebarVisible ? null : 'choose')
             }}><PanelRight size={16} /></ShellIconButton>}
             {activePage === 'terminal' && activeTab && <WorkspaceActions terminal={terminal} />}
           </div>
           {showControls && <div className="shell-window-controls-space" aria-hidden="true" />}
         </header>
-        <div className="shell-workspace-body">
-          <div className="cnt-wrap shell-workspace-content"><WorkspaceContent onAddServer={() => openProfileForm()} onAskAi={askAi} /></div>
+        <div className="shell-workspace-body" ref={body}>
+          <div className="cnt-wrap shell-workspace-content"><WorkspaceContent onAddServer={() => openProfileForm()} onAskAi={askAi} onPaneTool={changeTool} /></div>
         </div>
         {terminal && activeTab && !settingsOpen && <ServerStatusBar key={`${workspaceGeneration()}:${activeTab.id}:${activeTab.sessionId}:${activeTab.status}`} tab={activeTab} />}
       </main>
-      <div id="desktop-right-sidebar" className="shell-right-sidebar" hidden={!rightSidebarVisible}>
+      <div id="desktop-right-sidebar" className="shell-right-sidebar" hidden={!rightSidebarVisible && !splitActive}>
         <aside className={`shell-inspector shell-inspector-picker ${sidebarOverlay ? 'is-overlay' : ''}`} style={{ width: inspectorWidth }} hidden={!rightSidebarVisible || rightSidebar !== 'choose'} inert={!rightSidebarVisible || rightSidebar !== 'choose'} aria-label="选择侧栏内容">
           <ShellResizeHandle label="调整右侧栏宽度" value={inspectorWidth} min={320} max={560} onChange={setInspectorWidth} reverse />
-          <div className="shell-inspector-heading"><span>侧栏</span><ShellIconButton label="关闭右侧栏" onClick={() => setRightSidebar(null)}><X size={15} /></ShellIconButton></div>
+          <div className="shell-inspector-heading"><span>侧栏</span><ShellIconButton label="关闭右侧栏" onClick={() => activeTab && changeTool(activeTab.id, null)}><X size={15} /></ShellIconButton></div>
           <div className="shell-inspector-choices"><p>从这里开始</p><Button variant="ghost" onClick={() => {
             if (activeTab) openTabAi(activeTab.id)
-          }}><AiIcon size={18} /><span>AI</span></Button><Button variant="ghost" onClick={() => setRightSidebar('sftp')}><FolderOpen size={18} /><span>SFTP</span></Button></div>
+          }}><AiIcon size={18} /><span>AI</span></Button><Button variant="ghost" onClick={() => activeTab && changeTool(activeTab.id, 'sftp')}><FolderOpen size={18} /><span>SFTP</span></Button></div>
         </aside>
-        {tabs.filter(tab => tab.profileId && Object.hasOwn(aiTabs, tab.id)).map(tab => (
-          <AiInspector key={`${workspaceGeneration()}:${tab.id}`} tabId={tab.id} open={rightSidebarVisible && Boolean(activeAi) && tab.id === activeTabId} overlay={sidebarOverlay}
-            onOpenTab={(id) => { useSessionStore.getState().setActiveTab(id); openTabAi(id) }}
-            onClose={() => setAiTabs(current => ({ ...current, [tab.id]: false }))}
-            onChoose={() => { setAiTabs(current => ({ ...current, [tab.id]: false })); setRightSidebar('choose') }} />
-        ))}
-        <ServerInspector open={rightSidebarVisible && rightSidebar === 'sftp'} overlay={sidebarOverlay} onClose={() => setRightSidebar(null)} onChoose={() => setRightSidebar('choose')} />
+        {tabs.filter((tab) => tab.profileId).map((tab) => {
+          const pane = panes.find((item) => item.tabId === tab.id)
+          const visible = !settingsOpen && activePage === 'terminal' && (splitActive
+            ? Boolean(pane && (!maximizedId || maximizedId === tab.id))
+            : tab.id === activeTabId)
+          const mode = visible ? tools[tab.id]?.mode : null
+          const close = () => changeTool(tab.id, null)
+          const choose = () => changeTool(tab.id, 'choose')
+          const same = tabs.filter((item) => item.profileName === tab.profileName)
+          const title = same.length > 1 ? `${tab.profileName} (${same.indexOf(tab) + 1})` : tab.profileName
+          return <PaneInspector key={`${workspaceGeneration()}:${tab.id}`} title={title} pane={pane}
+            bounds={bounds} order={stack.filter((id) => panes.some((item) => item.tabId === id)).indexOf(tab.id)} onFront={() => front(tab.id)}
+            tool={mode === 'ai' || mode === 'sftp' ? mode : null} onChange={(tool) => changeTool(tab.id, tool)}>
+            {tools[tab.id]?.aiVisited && <AiInspector tabId={tab.id} floating={Boolean(pane)} open={mode === 'ai'} overlay={!pane && sidebarOverlay}
+              onOpenTab={(id) => { useSessionStore.getState().setActiveTab(id); openTabAi(id) }}
+              onClose={close} onChoose={choose} />}
+            <ServerInspector tab={tab} open={mode === 'sftp'} overlay={!pane && sidebarOverlay} onClose={close} onChoose={choose} />
+          </PaneInspector>
+        })}
       </div>
       </div>
     </div>

@@ -79,7 +79,7 @@ export function TerminalSplitMenu({ iconOnly = false }: { iconOnly?: boolean }) 
           <DropdownMenuShortcut>{shortcut('M')}</DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuItem disabled={!split} onSelect={() => { pendingAction.current = 'merge-panes' }}>
-          <PanelsTopLeft />合并窗格，保留连接<DropdownMenuShortcut>{shortcut('G')}</DropdownMenuShortcut>
+          <PanelsTopLeft />取消分屏，保留连接<DropdownMenuShortcut>{shortcut('G')}</DropdownMenuShortcut>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => { pendingAction.current = 'close' }}>

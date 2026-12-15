@@ -51,3 +51,30 @@ it('新建、分屏与关闭标签只改变当前窗口，不读取或保存会�
   expect(localStateApi.read).not.toHaveBeenCalled()
   expect(localStateApi.write).not.toHaveBeenCalled()
 })
+
+it('两个分屏组分别保留比例、焦点和最大化，关闭当前窗格优先留在本组', async () => {
+  const session = useSessionStore.getState()
+  const layout = useTerminalLayoutStore.getState
+  const first = session.openDraftTab()
+  layout().split('horizontal')
+  const second = layout().focusedId!
+  layout().resize(geometry(layout().tree).handles[0].id, 0.35)
+  session.setActiveTab(first)
+  layout().maximize()
+  const third = session.openDraftTab()
+  layout().split('vertical')
+  const fourth = layout().focusedId!
+  expect(layout().workspaces.map((item) => leaves(item.tree))).toEqual([[first, second], [third, fourth]])
+  session.setActiveTab(first)
+  expect(layout().maximizedId).toBe(first)
+  expect(geometry(layout().tree).panes[0].width).toBe(35)
+  await session.closeTab(first)
+  expect(useSessionStore.getState().activeTabId).toBe(second)
+  expect(layout().maximizedId).toBeNull()
+  expect(leaves(layout().tree)).toEqual([second])
+  session.setActiveTab(fourth)
+  expect(geometry(layout().tree).handles[0].axis).toBe('vertical')
+  layout().merge()
+  expect(layout().workspaces.map((item) => leaves(item.tree))).toEqual([[second], [third], [fourth]])
+  expect(sessionApi.close).not.toHaveBeenCalled()
+})

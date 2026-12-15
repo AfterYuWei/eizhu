@@ -1,5 +1,9 @@
+import { FolderOpen, Maximize2, Minimize2 } from 'lucide-react'
+import { AiIcon } from '@/lib/serverIcons'
+import { ShellIconButton } from '../Layout/ShellControls'
+import { WorkspaceActions } from '../Layout/WorkspaceActions'
 import { Loading } from '@/components/ui/loading'
-import { geometry,type PaneRect } from '@/lib/terminalLayout';
+import { leaves,geometry,type PaneRect } from '@/lib/terminalLayout';
 import { useTerminalLayoutStore } from '@/store/terminalLayout';
 import { SplitResizeHandle } from './SplitControls';
 import { cn } from '@/lib/utils';
@@ -23,11 +27,16 @@ function paneStyle(rectangle: PaneRect, split: boolean): CSSProperties {
     };
 }
 /** 终端标签与分屏布局；工具页面由外层工作区管理。 */
-export function TerminalView({ onAskAi }: { onAskAi?: (tabId: string, text: string) => void }) {
+export function TerminalView({ onAskAi, onPaneTool }: { onAskAi?: (tabId: string, text: string) => void; onPaneTool?: (id: string, tool: 'ai' | 'sftp') => void }) {
     const { tabs, activeTabId } = useSessionStore();
     const host = useRef<HTMLDivElement>(null);
-    const { tree, maximizedId } = useTerminalLayoutStore();
+    const { tree, maximizedId, workspaces } = useTerminalLayoutStore();
     const layout = geometry(tree);
+    const labels = new Map<string, string>();
+    for (const workspace of workspaces) {
+        const ids = leaves(workspace.tree);
+        for (const id of ids) labels.set(id, ids[0]);
+    }
     const splitEnabled = activeTabId !== null;
     const { terminalTheme } = useSettingsStore();
     const visiblePage = useWorkspaceViewStore((state) => state.activePage === 'terminal');
@@ -45,17 +54,27 @@ export function TerminalView({ onAskAi }: { onAskAi?: (tabId: string, text: stri
         } as CSSProperties}>
       <div ref={host} className={cn('term-workspace', split && 'is-split')}>
         {tabs.map((tab) => {
+            const darkPane = (tab.profileId ? themeMeta.category : resolvedAppTheme) === 'dark';
             const active = visiblePage && tab.id === activeTabId;
             const rectangle = splitEnabled && visiblePage ? layout.panes.find((pane) => pane.tabId === tab.id) : undefined;
             const visible = visiblePage && (splitEnabled ? (maximizedId ? tab.id === maximizedId : Boolean(rectangle) || (!tree && active)) : active);
             const style: CSSProperties = rectangle && !maximizedId
                 ? paneStyle(rectangle, Boolean(split))
                 : { inset: 0 };
-            return (<div key={tab.id} id={`workspace-panel-${tab.id}`} data-terminal-tab={tab.id} role="tabpanel" aria-labelledby={`workspace-tab-${tab.id}`} className={cn('term-pane', active && 'is-active', !visible && 'is-hidden')} style={style} onPointerDownCapture={() => { if (useSessionStore.getState().activeTabId !== tab.id)
+            return (<div key={tab.id} id={`workspace-panel-${tab.id}`} data-terminal-tab={tab.id} role="tabpanel" aria-labelledby={`workspace-tab-${labels.get(tab.id) ?? tab.id}`} className={cn('term-pane', active && 'is-active', !visible && 'is-hidden')} style={style} onPointerDownCapture={() => { if (useSessionStore.getState().activeTabId !== tab.id)
                 useSessionStore.getState().setActiveTab(tab.id); }}>
-              <div className={cn('relative min-h-0 flex-1', 'term-pane-card', !tab.profileId && 'is-draft')}><Suspense fallback={<Loading className="bg-[var(--term-bg)] text-[var(--fg-4)]" />}>
+              <div className={cn('relative min-h-0 flex-1', 'term-pane-card', darkPane && 'is-dark', !tab.profileId && 'is-draft')}><Suspense fallback={<Loading className="bg-[var(--term-bg)] text-[var(--fg-4)]" />}>
                 <TerminalPane tab={tab} isActive={active && visible} isVisible={visible} onAskAi={onAskAi}/>
               </Suspense></div>
+              {visible && tree?.type === 'split' && tab.profileId && onPaneTool && <div className="pane-tools" role="group" aria-label={`${tab.profileName} 窗格工具`}
+                onFocusCapture={() => { if (!active) useSessionStore.getState().setActiveTab(tab.id) }}>
+                <ShellIconButton label="打开 AI" onClick={() => onPaneTool(tab.id, 'ai')}><AiIcon size={15} /></ShellIconButton>
+                <ShellIconButton label="打开 SFTP" onClick={() => onPaneTool(tab.id, 'sftp')}><FolderOpen size={15} /></ShellIconButton>
+                <ShellIconButton label={maximizedId ? '还原分屏' : '最大化窗格'} onClick={() => useTerminalLayoutStore.getState().maximize()}>
+                  {maximizedId ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                </ShellIconButton>
+                <WorkspaceActions terminal />
+              </div>}
             </div>);
         })}
         {splitEnabled && visiblePage && !maximizedId && layout.handles.map((handle) => <SplitResizeHandle key={handle.id} handle={handle} host={host}/>)}

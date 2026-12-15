@@ -152,7 +152,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     if (!current || current.sessionId !== tab.sessionId) return
     useAiStore.getState().closeTab(tabId)
     if (current.detailAttached && current.profileId)
-      useServerDetailStore.getState().disconnect(current.profileId)
+      useServerDetailStore.getState().disconnect(tabId)
 
     set((state) => {
       const tabs = state.tabs.filter((t) => t.id !== tabId)
@@ -197,35 +197,21 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   updateTabStatus: (tabId, status, sessionId) => {
-    let shouldAttach = false
-    let attachProfileId = ''
-
     set((state) => ({
-      tabs: state.tabs.map((tab) =>
-        tab.id === tabId
-          ? (() => {
-              const nextTab = {
-                ...tab,
-                status,
-                // The shell can report its first CWD before the ready metadata.
-                cwd: status === 'connected' && (!sessionId || sessionId === tab.sessionId) ? tab.cwd : undefined,
-                ...(sessionId ? { sessionId } : {}),
-              }
-
-              if (status === 'connected' && !!tab.profileId && !tab.detailAttached) {
-                shouldAttach = true
-                attachProfileId = tab.profileId
-                nextTab.detailAttached = true
-              }
-
-              return nextTab
-            })()
-          : tab,
-      ),
+      tabs: state.tabs.map((tab) => {
+        if (tab.id !== tabId) return tab
+        const nextId = sessionId ?? tab.sessionId
+        return {
+          ...tab, status, sessionId: nextId,
+          // The shell can report its first CWD before the ready metadata.
+          cwd: status === 'connected' && nextId === tab.sessionId ? tab.cwd : undefined,
+          detailAttached: tab.detailAttached || Boolean(status === 'connected' && nextId && tab.profileId),
+        }
+      }),
     }))
-
-    if (shouldAttach && attachProfileId) {
-      void useServerDetailStore.getState().connect(attachProfileId)
+    const current = get().tabs.find((item) => item.id === tabId)
+    if (current?.status === 'connected' && current.sessionId && current.profileId) {
+      void useServerDetailStore.getState().connect(tabId, current.profileId, current.sessionId)
     }
   },
 
@@ -313,3 +299,14 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     }))
   },
 }))
+
+// Observe even batched reconnects and hidden inspectors. Only the owning terminal invalidates its files.
+useSessionStore.subscribe((state, previous) => {
+  if (state.tabs === previous.tabs) return
+  for (const tab of previous.tabs) {
+    if (tab.detailAttached && tab.status === 'connected' &&
+        !state.tabs.some((item) => item.id === tab.id && item.status === 'connected' && item.sessionId === tab.sessionId)) {
+      useServerDetailStore.getState().markDisconnected(tab.id)
+    }
+  }
+})

@@ -129,6 +129,12 @@ test(
       ])
       assert.equal(readyA.meta?.port, ports[0])
       assert.equal(readyB.meta?.profile_id, '1')
+      await assert.rejects(service.execute('serverDetail.create', { profileId: '0', terminalId: b.session_id }))
+      const detail = ssh['serverDetail.create'].output.parse(
+        await service.execute('serverDetail.create', { profileId: '1', terminalId: b.session_id }),
+      )
+      assert.equal(service.detailFileConnection(detail.session_id)?.client, service.fileClient(b.session_id).client)
+      await service.execute('serverDetail.close', { sessionId: detail.session_id })
       await service.execute('session.input', { id: a.session_id, data: 'input-a\r' })
       await service.execute('session.input', { id: b.session_id, data: 'input-b\r' })
       for (let attempt = 0; attempt < 100 && (!inputs[0].length || !inputs[1].length); attempt++)

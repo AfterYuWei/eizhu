@@ -21,7 +21,7 @@ export interface FileTreeNode {
   error: string | null
 }
 
-// --- Per-server detail state ---
+// --- Per-terminal detail state ---
 
 interface ServerDetailState {
   sessionId: string | null
@@ -35,36 +35,37 @@ interface ServerDetailState {
   showHidden: boolean
   selected: Set<string>
   loading: boolean
-  refCount: number // Number of terminal tabs sharing this profile-level state
+  profileId: string
+  terminalId: string
 }
 
 // --- Store ---
 
 interface ServerDetailStore {
-  /** Per-profile detail state, keyed by profileId. */
+  /** Per-terminal detail state, keyed by tabId. */
   details: Record<string, ServerDetailState>
 
   // Actions
-  connect: (profileId: string) => Promise<void>
-  disconnect: (profileId: string) => void
-  ensureConnected: (profileId: string) => Promise<void>
-  getInfo: (profileId: string) => Promise<void>
-  listFiles: (profileId: string, path: string) => Promise<void>
-  navigateToParent: (profileId: string) => void
-  openEditor: (profileId: string, path: string) => void
-  markDisconnected: (profileId: string, error?: string) => void
-  getStatus: (profileId: string) => ServerDetailState
+  connect: (tabId: string, profileId: string, terminalId: string) => Promise<void>
+  disconnect: (tabId: string) => void
+  ensureConnected: (tabId: string) => Promise<void>
+  getInfo: (tabId: string) => Promise<void>
+  listFiles: (tabId: string, path: string) => Promise<void>
+  navigateToParent: (tabId: string) => void
+  openEditor: (tabId: string, path: string) => void
+  markDisconnected: (tabId: string, error?: string) => void
+  getStatus: (tabId: string) => ServerDetailState
   // Selection
-  select: (profileId: string, path: string, opts?: { additive?: boolean }) => void
-  clearSelection: (profileId: string) => void
-  getSelectedNodes: (profileId: string) => FileTreeNode[]
+  select: (tabId: string, path: string, opts?: { additive?: boolean }) => void
+  clearSelection: (tabId: string) => void
+  getSelectedNodes: (tabId: string) => FileTreeNode[]
   // File operations
-  mkdir: (profileId: string, path: string) => Promise<void>
-  createFile: (profileId: string, filePath: string) => Promise<void>
-  rename: (profileId: string, oldPath: string, newPath: string) => Promise<void>
-  deleteSelected: (profileId: string, paths: string[]) => Promise<void>
-  toggleShowHidden: (profileId: string) => void
-  refresh: (profileId: string) => Promise<void>
+  mkdir: (tabId: string, path: string) => Promise<void>
+  createFile: (tabId: string, filePath: string) => Promise<void>
+  rename: (tabId: string, oldPath: string, newPath: string) => Promise<void>
+  deleteSelected: (tabId: string, paths: string[]) => Promise<void>
+  toggleShowHidden: (tabId: string) => void
+  refresh: (tabId: string) => Promise<void>
 }
 
 const emptyInfo = (): ServerInfo => ({
@@ -92,7 +93,8 @@ const defaultState = (): ServerDetailState => ({
   showHidden: false,
   selected: new Set(),
   loading: false,
-  refCount: 0,
+  profileId: '',
+  terminalId: '',
 })
 
 function mapEntriesToNodes(entries: Awaited<ReturnType<typeof serverDetailApi.listFiles>>['entries']): FileTreeNode[] {
@@ -123,128 +125,40 @@ const connectionLossCodes = new Set([
 export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
   details: {},
 
-  connect: async (profileId: string) => {
-    const generation = workspaceGeneration()
-    const requestId = ++nextRequestId
-    const current = get().details[profileId]
-    const nextRefCount = (current?.refCount ?? 0) + 1
-
-    if (current?.status === 'connecting' || current?.status === 'connected') {
-      set((s) => ({
-        details: {
-          ...s.details,
-          [profileId]: { ...s.details[profileId], refCount: nextRefCount },
-        },
-      }))
-      return
-    }
-
-    set((s) => {
-      const previous = s.details[profileId] ?? defaultState()
-      return {
-        details: {
-          ...s.details,
-          [profileId]: {
-            ...previous,
-            status: 'connecting',
-            requestId,
-            error: null,
-            selected: new Set(),
-            refCount: nextRefCount,
-          },
-        },
-      }
-    })
-
-    try {
-      if (current?.sessionId) {
-        serverDetailApi.closeSession(current.sessionId).catch(() => {})
-      }
-
-      const res = await serverDetailApi.createSession(profileId)
-      if (generation !== workspaceGeneration() || get().details[profileId]?.requestId !== requestId || !get().details[profileId]?.refCount) {
-        void serverDetailApi.closeSession(res.session_id).catch(() => {})
-        return
-      }
-      const homeDir = res.home_dir || '/'
-      const browsePath = current?.currentPath || homeDir
-
-      set((s) => {
-        const detail = s.details[profileId] ?? defaultState()
-        return {
-          details: {
-            ...s.details,
-            [profileId]: {
-              ...detail,
-              sessionId: res.session_id,
-              status: 'connected',
-              homeDir,
-              currentPath: browsePath,
-            },
-          },
-        }
-      })
-
-      void get().getInfo(profileId)
-      void get().listFiles(profileId, browsePath)
-    } catch (err) {
-      if (generation !== workspaceGeneration() || get().details[profileId]?.requestId !== requestId) return
-      const msg = err instanceof Error ? err.message : '连接失败'
-      set((s) => {
-        const detail = s.details[profileId] ?? defaultState()
-        return {
-          details: {
-            ...s.details,
-            [profileId]: {
-              ...detail,
-              sessionId: null,
-              status: 'disconnected',
-              error: msg,
-            },
-          },
-        }
-      })
-    }
+  connect: async (tabId, profileId, terminalId) => {
+    const current = get().details[tabId]
+    if (current?.terminalId === terminalId && current.profileId === profileId) return
+    if (current) get().disconnect(tabId)
+    set((state) => ({
+      details: { ...state.details, [tabId]: { ...defaultState(), profileId, terminalId, currentPath: '' } },
+    }))
+    await get().ensureConnected(tabId)
   },
 
-  disconnect: (profileId: string) => {
-    const detail = get().details[profileId]
+  disconnect: (tabId) => {
+    const detail = get().details[tabId]
     if (!detail) return
-
-    const nextRefCount = Math.max(0, detail.refCount - 1)
-    if (nextRefCount > 0) {
-      set((s) => ({
-        details: {
-          ...s.details,
-          [profileId]: { ...s.details[profileId], refCount: nextRefCount },
-        },
-      }))
-      return
-    }
-
-    if (detail.sessionId) {
-      serverDetailApi.closeSession(detail.sessionId).catch(console.error)
-    }
+    if (detail.sessionId) void serverDetailApi.closeSession(detail.sessionId).catch(console.error)
 
     set((s) => {
       const details = { ...s.details }
-      delete details[profileId]
+      delete details[tabId]
       return { details }
     })
   },
 
-  ensureConnected: async (profileId: string) => {
+  ensureConnected: async (tabId: string) => {
     const generation = workspaceGeneration()
     const requestId = ++nextRequestId
-    const detail = get().details[profileId]
-    if (!detail || detail.refCount <= 0) return
+    const detail = get().details[tabId]
+    if (!detail) return
     if (detail.status === 'connecting' || detail.status === 'connected') return
 
     set((s) => ({
       details: {
         ...s.details,
-        [profileId]: {
-          ...s.details[profileId],
+        [tabId]: {
+          ...s.details[tabId],
           status: 'connecting',
           requestId,
           error: null,
@@ -254,23 +168,23 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
 
     try {
       if (detail.sessionId) {
-        serverDetailApi.closeSession(detail.sessionId).catch(() => {})
+        serverDetailApi.closeSession(detail.sessionId).catch(console.error)
       }
 
-      const res = await serverDetailApi.createSession(profileId)
-      if (generation !== workspaceGeneration() || get().details[profileId]?.requestId !== requestId || !get().details[profileId]?.refCount) {
-        void serverDetailApi.closeSession(res.session_id).catch(() => {})
+      const res = await serverDetailApi.createSession(detail.profileId, detail.terminalId)
+      if (generation !== workspaceGeneration() || get().details[tabId]?.requestId !== requestId) {
+        void serverDetailApi.closeSession(res.session_id).catch(console.error)
         return
       }
       const homeDir = res.home_dir || '/'
 
       set((s) => {
-        const current = s.details[profileId]
-        if (!current || current.refCount <= 0) return s
+        const current = s.details[tabId]
+        if (!current) return s
         return {
           details: {
             ...s.details,
-            [profileId]: {
+            [tabId]: {
               ...current,
               sessionId: res.session_id,
               status: 'connected',
@@ -281,21 +195,21 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
         }
       })
 
-      void get().getInfo(profileId)
-      const next = get().details[profileId]
+      void get().getInfo(tabId)
+      const next = get().details[tabId]
       if (next?.sessionId === res.session_id) {
-        void get().listFiles(profileId, next.currentPath || next.homeDir)
+        void get().listFiles(tabId, next.currentPath || next.homeDir)
       }
     } catch (err) {
-      if (generation !== workspaceGeneration() || get().details[profileId]?.requestId !== requestId) return
+      if (generation !== workspaceGeneration() || get().details[tabId]?.requestId !== requestId) return
       const msg = err instanceof Error ? err.message : '连接失败'
       set((s) => {
-        const current = s.details[profileId]
+        const current = s.details[tabId]
         if (!current) return s
         return {
           details: {
             ...s.details,
-            [profileId]: {
+            [tabId]: {
               ...current,
               sessionId: null,
               status: 'disconnected',
@@ -307,8 +221,8 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
     }
   },
 
-  getInfo: async (profileId: string) => {
-    const detail = get().details[profileId]
+  getInfo: async (tabId: string) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId) return
     const sessionId = detail.sessionId
     const requestId = detail.requestId
@@ -316,41 +230,41 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
     try {
       const info = await serverDetailApi.getInfo(sessionId)
       set((s) => {
-        const current = s.details[profileId]
+        const current = s.details[tabId]
         if (!current || current.sessionId !== sessionId || current.requestId !== requestId) return s
         return {
           details: {
             ...s.details,
-            [profileId]: { ...current, info },
+            [tabId]: { ...current, info },
           },
         }
       })
-      if (info.icon && get().details[profileId]?.sessionId === sessionId && get().details[profileId]?.requestId === requestId) {
-        void useProfileStore.getState().updateDetectedIcon(profileId, info.icon)
+      if (info.icon && get().details[tabId]?.sessionId === sessionId && get().details[tabId]?.requestId === requestId) {
+        void useProfileStore.getState().updateDetectedIcon(detail.profileId, info.icon)
       }
     } catch (err) {
       console.error('Failed to fetch server info:', err)
     }
   },
 
-  listFiles: async (profileId: string, path: string) => {
-    const detail = get().details[profileId]
+  listFiles: async (tabId: string, path: string) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId || detail.status !== 'connected') return
     const sessionId = detail.sessionId
     const requestId = detail.requestId
     const showHidden = detail.showHidden
 
     set((s) => {
-      const current = s.details[profileId]
+      const current = s.details[tabId]
       if (!current || current.sessionId !== sessionId) return s
       return {
         details: {
           ...s.details,
-          [profileId]: {
+          [tabId]: {
             ...current,
             currentPath: path,
             error: null,
-            selected: new Set(),
+            selected: current.currentPath === path ? current.selected : new Set(),
             loading: true,
           },
         },
@@ -362,16 +276,17 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
       const files = mapEntriesToNodes(res.entries)
 
       set((s) => {
-        const current = s.details[profileId]
+        const current = s.details[tabId]
         // A newer shell CWD or manual navigation owns the displayed directory.
         if (!current || current.sessionId !== sessionId || current.requestId !== requestId || current.currentPath !== path) return s
         return {
           details: {
             ...s.details,
-            [profileId]: {
+            [tabId]: {
               ...current,
               currentPath: path,
               files,
+              selected: new Set(files.filter((file) => current.selected.has(file.path)).map((file) => file.path)),
               loading: false,
             },
           },
@@ -381,12 +296,12 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
       const error = normalizeCommandError(err)
       const disconnected = connectionLossCodes.has(error.error.code)
       set((s) => {
-        const current = s.details[profileId]
+        const current = s.details[tabId]
         if (!current || current.sessionId !== sessionId || current.requestId !== requestId || current.currentPath !== path) return s
         return {
           details: {
             ...s.details,
-            [profileId]: {
+            [tabId]: {
               ...current,
               files: [],
               error: error.message,
@@ -399,31 +314,31 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
     }
   },
 
-  navigateToParent: (profileId: string) => {
-    const detail = get().details[profileId]
+  navigateToParent: (tabId: string) => {
+    const detail = get().details[tabId]
     if (!detail) return
 
     const currentPath = detail.currentPath
     if (currentPath === '/' || currentPath === '') return
 
     const parentPath = currentPath.substring(0, currentPath.lastIndexOf('/')) || '/'
-    void get().listFiles(profileId, parentPath)
+    void get().listFiles(tabId, parentPath)
   },
 
-  openEditor: (profileId: string, path: string) => {
-    const detail = get().details[profileId]
+  openEditor: (tabId: string, path: string) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId) return
     void openEditorFile(detail.sessionId, 'serverDetail', path)
   },
 
-  markDisconnected: (profileId: string, error?: string) => {
+  markDisconnected: (tabId: string, error?: string) => {
     set((s) => {
-      const detail = s.details[profileId]
+      const detail = s.details[tabId]
       if (!detail || detail.status === 'disconnected') return s
       return {
         details: {
           ...s.details,
-          [profileId]: {
+          [tabId]: {
             ...detail,
             status: 'disconnected',
             requestId: ++nextRequestId,
@@ -436,11 +351,11 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
     })
   },
 
-  getStatus: (profileId: string) => get().details[profileId] ?? defaultState(),
+  getStatus: (tabId: string) => get().details[tabId] ?? defaultState(),
 
-  select: (profileId: string, path: string, opts?: { additive?: boolean }) => {
+  select: (tabId: string, path: string, opts?: { additive?: boolean }) => {
     set((s) => {
-      const detail = s.details[profileId]
+      const detail = s.details[tabId]
       if (!detail) return s
 
       let newSelected: Set<string>
@@ -458,33 +373,33 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
       return {
         details: {
           ...s.details,
-          [profileId]: { ...detail, selected: newSelected },
+          [tabId]: { ...detail, selected: newSelected },
         },
       }
     })
   },
 
-  clearSelection: (profileId: string) => {
+  clearSelection: (tabId: string) => {
     set((s) => {
-      const detail = s.details[profileId]
+      const detail = s.details[tabId]
       if (!detail) return s
       return {
         details: {
           ...s.details,
-          [profileId]: { ...detail, selected: new Set() },
+          [tabId]: { ...detail, selected: new Set() },
         },
       }
     })
   },
 
-  getSelectedNodes: (profileId: string) => {
-    const detail = get().details[profileId]
+  getSelectedNodes: (tabId: string) => {
+    const detail = get().details[tabId]
     if (!detail) return []
     return detail.files.filter((node) => detail.selected.has(node.path))
   },
 
-  mkdir: async (profileId: string, path: string) => {
-    const detail = get().details[profileId]
+  mkdir: async (tabId: string, path: string) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId || detail.status !== 'connected')
       throw new DesktopError({ code: 'SFTP_NOT_CONNECTED', message: '文件连接尚未就绪，请稍后重试' })
     try {
@@ -492,69 +407,69 @@ export const useServerDetailStore = create<ServerDetailStore>((set, get) => ({
     } catch (err) {
       const error = normalizeCommandError(err)
       if (!connectionLossCodes.has(error.error.code)) throw error
-      if (get().details[profileId]?.requestId === detail.requestId) get().markDisconnected(profileId)
+      if (get().details[tabId]?.requestId === detail.requestId) get().markDisconnected(tabId)
       throw new DesktopError({ code: error.error.code, message: '文件连接已断开，请确认目录是否已创建后再试' })
     }
-    if (get().details[profileId]?.requestId !== detail.requestId) return
+    if (get().details[tabId]?.requestId !== detail.requestId) return
     const parentPath = path.substring(0, path.lastIndexOf('/')) || '/'
-    await get().listFiles(profileId, parentPath)
+    await get().listFiles(tabId, parentPath)
   },
 
-  createFile: async (profileId: string, filePath: string) => {
-    const detail = get().details[profileId]
+  createFile: async (tabId: string, filePath: string) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId) return
     try {
       await editApi.writeFile(detail.sessionId, filePath, { content: '', expected_mod_time: '' })
       const parentPath = filePath.substring(0, filePath.lastIndexOf('/')) || '/'
-      await get().listFiles(profileId, parentPath)
+      await get().listFiles(tabId, parentPath)
     } catch (err) {
       console.error('createFile failed', err)
       throw err
     }
   },
 
-  rename: async (profileId: string, oldPath: string, newPath: string) => {
-    const detail = get().details[profileId]
+  rename: async (tabId: string, oldPath: string, newPath: string) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId) return
     try {
       await serverDetailApi.rename(detail.sessionId, oldPath, newPath)
       const parentPath = oldPath.substring(0, oldPath.lastIndexOf('/')) || '/'
-      await get().listFiles(profileId, parentPath)
+      await get().listFiles(tabId, parentPath)
     } catch (err) {
       console.error('rename failed', err)
       throw err
     }
   },
 
-  deleteSelected: async (profileId: string, paths: string[]) => {
-    const detail = get().details[profileId]
+  deleteSelected: async (tabId: string, paths: string[]) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId || paths.length === 0) return
     try {
       await serverDetailApi.delete(detail.sessionId, paths)
       const parentPath = paths[0].substring(0, paths[0].lastIndexOf('/')) || '/'
-      await get().listFiles(profileId, parentPath)
+      await get().listFiles(tabId, parentPath)
     } catch (err) {
       console.error('delete failed', err)
       throw err
     }
   },
 
-  toggleShowHidden: (profileId: string) => {
-    const detail = get().details[profileId]
+  toggleShowHidden: (tabId: string) => {
+    const detail = get().details[tabId]
     if (!detail) return
     const newShowHidden = !detail.showHidden
     set((s) => ({
       details: {
         ...s.details,
-        [profileId]: { ...s.details[profileId], showHidden: newShowHidden },
+        [tabId]: { ...s.details[tabId], showHidden: newShowHidden },
       },
     }))
-    void get().listFiles(profileId, detail.currentPath || detail.homeDir)
+    void get().listFiles(tabId, detail.currentPath || detail.homeDir)
   },
 
-  refresh: async (profileId: string) => {
-    const detail = get().details[profileId]
+  refresh: async (tabId: string) => {
+    const detail = get().details[tabId]
     if (!detail?.sessionId) return
-    await get().listFiles(profileId, detail.currentPath || detail.homeDir)
+    await get().listFiles(tabId, detail.currentPath || detail.homeDir)
   },
 }))

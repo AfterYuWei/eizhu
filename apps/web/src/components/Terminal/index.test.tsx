@@ -20,6 +20,13 @@ it('布局、最大化和合并不卸载终端节点或丢失已有缓冲', asyn
   const terminal = host.querySelector<HTMLTextAreaElement>('[aria-label="终端 a"]')!
   terminal.value = '旧终端缓冲与输入'
   await act(async () => useTerminalLayoutStore.getState().split('horizontal'))
+  const draft = useSessionStore.getState().activeTabId!
+  await act(async () => { useSessionStore.getState().openDraftTab() })
+  expect(host.querySelectorAll('.term-pane:not(.is-hidden)')).toHaveLength(1)
+  expect(terminal.closest('.term-pane')?.classList.contains('is-hidden')).toBe(true)
+  await act(async () => useSessionStore.getState().setActiveTab(draft))
+  expect(host.querySelectorAll('.term-pane:not(.is-hidden)')).toHaveLength(2)
+  expect(host.querySelector(`[data-terminal-tab="${draft}"]`)?.getAttribute('aria-labelledby')).toBe('workspace-tab-a')
   await act(async () => useTerminalLayoutStore.getState().maximize())
   await act(async () => useTerminalLayoutStore.getState().merge())
   expect(host.querySelector('[aria-label="终端 a"]')).toBe(terminal)

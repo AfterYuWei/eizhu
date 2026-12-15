@@ -802,11 +802,9 @@ export class SshService {
         }
       }
       case 'serverDetail.create': {
-        const { profileId } = ssh[operation].input.parse(input)
-        const s = [...this.terminals.values()].find(
-          (s) => s.meta.profile_id === profileId && s.meta.status === 'connected',
-        )
-        if (!s) fail('SSH_NOT_CONNECTED', '请先连接终端')
+        const { profileId, terminalId } = ssh[operation].input.parse(input)
+        const s = this.terminals.get(terminalId)
+        if (!s || s.meta.profile_id !== profileId || s.meta.status !== 'connected') fail('SSH_NOT_CONNECTED', '请先连接终端')
         if (this.details.size >= 128) fail('QUEUE_FULL', '详情会话过多')
         const id = randomUUID()
         this.details.set(id, s.meta.id)

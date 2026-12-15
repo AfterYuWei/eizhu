@@ -209,3 +209,37 @@ it('键盘切换草稿时选择器不抢走 Tab 焦点，页面输入和节点�
   expect(host.querySelector('input')).toBe(input)
   expect(input.value).toBe('保留搜索')
 })
+
+it('组合标签按组导航，点名称切换窗格，后台整组关闭需要确认且不抢占当前会话', async () => {
+  await render([terminal('a'), terminal('b')])
+  await act(async () => useTerminalLayoutStore.getState().split('horizontal'))
+  const draft = useSessionStore.getState().activeTabId
+  expect(buttons()).toHaveLength(2)
+  expect(buttons()[0].getAttribute('aria-controls')).toBe(`workspace-panel-a workspace-panel-${draft}`)
+  await key(buttons()[0], 'ArrowRight')
+  await key(buttons()[1], 'ArrowLeft')
+  expect(useSessionStore.getState().activeTabId).toBe(draft)
+  await act(async () => buttons()[0].querySelector<HTMLElement>('[data-pane="a"] .shell-tab-name')!.click())
+  expect(useSessionStore.getState().activeTabId).toBe('a')
+  await act(async () => buttons()[1].click())
+  const close = host.querySelector<HTMLButtonElement>('[aria-label^="关闭分屏组"]')!
+  await act(async () => close.click())
+  expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('2 个窗格')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-cancel"]')!.click())
+  expect(useSessionStore.getState().tabs).toHaveLength(3)
+  await act(async () => close.click())
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!.click())
+  expect(useSessionStore.getState().tabs.map((tab) => tab.id)).toEqual(['b'])
+  expect(useSessionStore.getState().activeTabId).toBe('b')
+})
+
+it('四窗格折叠为一个标签，保留聚焦名称和剩余窗格入口', async () => {
+  await render([terminal('a')])
+  for (const axis of ['horizontal', 'vertical', 'horizontal'] as const) {
+    await act(async () => useTerminalLayoutStore.getState().split(axis))
+  }
+  expect(buttons()).toHaveLength(1)
+  expect(buttons()[0].querySelectorAll('[data-pane]')).toHaveLength(2)
+  expect(buttons()[0].querySelector('.is-focused')?.getAttribute('data-pane')).toBe(useSessionStore.getState().activeTabId)
+  expect(host.querySelector('.shell-tab-more')?.textContent).toBe('+2')
+})

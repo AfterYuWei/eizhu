@@ -51,7 +51,7 @@ it('关闭标签前等待会话释放，并解除服务器详情引用', async (
   release()
   await cancellation
   expect(finished).toBe(true)
-  expect(disconnect).toHaveBeenCalledExactlyOnceWith('server')
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith('tab')
   expect(useSessionStore.getState().tabs).toEqual([])
   expect(useSessionStore.getState().activeTabId).toBeNull()
 })

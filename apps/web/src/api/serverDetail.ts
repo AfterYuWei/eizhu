@@ -20,8 +20,8 @@ export type { SftpEntry, SftpListResponse }
 // --- API ---
 
 export const serverDetailApi = {
-  createSession: (profileId: string): Promise<ServerSessionResponse> =>
-    bridge().serverDetail.create({ profileId }),
+  createSession: (profileId: string, terminalId: string): Promise<ServerSessionResponse> =>
+    bridge().serverDetail.create({ profileId, terminalId }),
 
   closeSession: (sessionId: string) => bridge().serverDetail.close({ sessionId }),
 
