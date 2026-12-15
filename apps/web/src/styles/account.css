@@ -170,7 +170,7 @@ body:has(.desktop-shell) .account-submit-row:has(.inline-error) .account-primary
   flex-shrink: 0;
   overflow: hidden;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: 50%;
   background: var(--bg-active);
   color: var(--fg-2);
   font-size: 16px;
