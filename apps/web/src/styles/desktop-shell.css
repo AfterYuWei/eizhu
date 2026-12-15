@@ -74,6 +74,56 @@
 .desktop-shell.is-mac .shell-fixed-top-controls { left: var(--shell-mac-controls-space); }
 .shell-sidebar-top { display: flex; align-items: center; height: var(--shell-top-height); padding: 0 16px; flex-shrink: 0; }
 .desktop-shell.is-mac .shell-sidebar-top { padding-left: var(--shell-mac-controls-space); }
+.shell-sidebar-top .shell-update {
+  -webkit-app-region: no-drag;
+  margin-left: auto;
+  height: 24px;
+  padding: 0 10px 0 2px;
+  gap: 4px;
+  border-radius: 999px;
+  background: #3478ff;
+  color: white;
+  font-size: 12px;
+  font-weight: 600;
+}
+.shell-sidebar-top .shell-update:is(:hover, :focus-visible) { background: #2164e8; }
+.shell-sidebar-top .shell-update:not(:has(.shell-update-wave)) { padding-inline: 7px; }
+.shell-sidebar-top .shell-update:has(.shell-update-progress) {
+  padding: 0;
+  width: 24px;
+  background: transparent;
+  color: var(--link);
+  cursor: default;
+}
+.shell-update-progress { display: grid; place-items: center; }
+.shell-update-progress svg { grid-area: 1 / 1; }
+.shell-update-progress svg:first-child { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; }
+.shell-update-wave {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+}
+.shell-update-wave::before, .shell-update-wave::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  animation: shell-update-ripple 1.8s linear infinite;
+}
+.shell-update-wave::after { animation-delay: -0.9s; }
+@keyframes shell-update-ripple {
+  from { transform: scale(.48); opacity: 0; }
+  25% { opacity: .85; }
+  to { transform: scale(1.08); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shell-update-progress svg { animation: none; }
+  .shell-update-wave::before, .shell-update-wave::after { animation: none; opacity: .5; }
+  .shell-update-wave::after { transform: scale(.75); }
+}
 .shell-top-controls, .shell-workspace-actions { display: flex; align-items: center; gap: var(--shell-icon-gap); flex-shrink: 0; }
 .shell-top-controls { -webkit-app-region: no-drag; }
 .shell-icon-button { width: var(--shell-icon-size, 32px); height: var(--shell-icon-size, 32px); padding: 0; color: var(--fg-3); border-radius: var(--r-sm); transition: background 120ms, color 120ms; }

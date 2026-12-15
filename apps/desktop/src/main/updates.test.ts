@@ -209,3 +209,12 @@ test('synchronous installer errors cannot be reported as a successful install', 
     error.message.includes('重启应用'),
   )
 })
+
+test('workspace switches discard a pending check without replacing the busy provider', async () => {
+  const { service } = setup()
+  const pending = service.check('test')
+  service.invalidate()
+  await assert.rejects(service.check('test'))
+  assert.equal((await pending).candidate, null)
+  assert.ok((await service.check('test')).candidate)
+})

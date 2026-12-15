@@ -12,6 +12,7 @@ import {
   downloadAndInstallUpdate,
   isLocalBuild,
   releasePage,
+  useAvailableUpdate,
   type UpdateCheckResult,
   type UpdateDownloadProgress,
 } from '@/lib/updater'
@@ -30,11 +31,16 @@ const channelOptions = [
 export function AboutPanel() {
   const [version, setVersion] = useState('')
   const [checking, setChecking] = useState(false)
-  const [downloading, setDownloading] = useState(false)
-  const [progress, setProgress] = useState<UpdateDownloadProgress | null>(null)
-  const [result, setResult] = useState<UpdateCheckResult | null>(null)
+  const [installRequested, setDownloading] = useState(false)
+  const [installProgress, setProgress] = useState<UpdateDownloadProgress | null>(null)
+  const [manualResult, setResult] = useState<UpdateCheckResult | null>(null)
   const [error, setError] = useState<string | null>(null)
   const updateChannel = useSettingsStore((state) => state.updateChannel)
+  const update = useAvailableUpdate(updateChannel)
+  const available = update?.candidate
+  const downloading = installRequested || update?.phase === 'downloading' || update?.phase === 'installing'
+  const progress = update?.progress ?? (installRequested ? installProgress : null)
+  const result = available ? { available: true, newVersion: available.version, notes: available.notes } : manualResult
   const setUpdateChannel = useSettingsStore((state) => state.setUpdateChannel)
 
   useEffect(() => {
@@ -165,7 +171,7 @@ export function AboutPanel() {
             {result?.available && !downloading ? (
               <Button onClick={handleInstall} className="settings-btn">
                 <Download size={13} />
-                下载并安装
+                {update?.phase === 'ready' ? '重启更新' : '下载并安装'}
               </Button>
             ) : (
               <Button

@@ -212,9 +212,9 @@ async function changeAccount(operation: 'account.login' | 'account.register' | '
       }
     }
     if (runtime !== previous || !healthy) fail('WORKSPACE_CHANGED', '账号操作所属空间已变化')
+    updates.invalidate()
     await previous.call('runtime.beforeQuit')
     healthy = false
-    updates.invalidate()
     documents.revoke()
     editorGrants.clear(); editorBorrowed.clear(); deferredFileCloses.clear()
     let status: AccountStatus | undefined

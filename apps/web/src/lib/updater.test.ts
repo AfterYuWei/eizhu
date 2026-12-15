@@ -52,3 +52,21 @@ it('重新检查失败时丢弃旧展示候选', async () => {
   await expect(api.checkForUpdates('test')).rejects.toThrow('更新源未配置')
   await expect(api.downloadAndInstallUpdate('test')).rejects.toThrow('候选已失效')
 })
+it('启动检查可取消，手动检查与同通道后台检查共用一次请求', async () => {
+  const api = await import('./updater')
+  vi.useFakeTimers()
+  try {
+    const cancel = api.scheduleSilentUpdateCheck('test')
+    cancel()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(mocks.check).not.toHaveBeenCalled()
+    api.scheduleSilentUpdateCheck('test')
+    vi.advanceTimersByTime(3000)
+    const result = await api.checkForUpdates('test')
+    expect(result.newVersion).toBe(candidate.version)
+    expect(mocks.check).toHaveBeenCalledOnce()
+    expect(mocks.download).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})

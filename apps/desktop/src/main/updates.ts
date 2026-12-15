@@ -25,6 +25,7 @@ export class Updates {
   private downloaded = false
   private installError = false
   private installDisabled = false
+  private checkGeneration = 0
   busy = false
   constructor(privateOptions: {
     driver: Driver
@@ -73,7 +74,9 @@ export class Updates {
     )
   }
   invalidate(): void {
-    if (this.busy) fail('UPDATE_BUSY', '请等待更新操作完成')
+    // Switching workspaces may discard a background check, never a download or installation.
+    if (this.busy && this.candidate) fail('UPDATE_BUSY', '请等待更新操作完成')
+    this.checkGeneration++
     this.candidate = undefined
     this.downloaded = false
   }
@@ -83,7 +86,9 @@ export class Updates {
     return this.candidate
   }
   async check(channel: UpdateChannel): Promise<{ candidate: UpdateCandidate | null }> {
+    if (this.busy) fail('UPDATE_BUSY', '请等待更新操作完成')
     this.invalidate()
+    const generation = this.checkGeneration
     if (!this.options.supported) fail('UPDATE_UNSUPPORTED', '当前运行方式不支持应用内更新，请手动安装新版本')
     const url = this.options.feeds[channel]
     const repository = this.options.repository
@@ -107,6 +112,7 @@ export class Updates {
           : { provider: 'github', ...repository! },
       )
       const result = await driver.checkForUpdates()
+      if (generation !== this.checkGeneration) return { candidate: null }
       if (!result) fail('UPDATE_UNAVAILABLE', '当前安装无法检查更新，请手动安装')
       validateUpdateInfo(result.updateInfo, channel)
       if (!result.isUpdateAvailable) return { candidate: null }

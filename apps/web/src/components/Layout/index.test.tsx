@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const { windowControls, settings } = vi.hoisted(() => ({
   windowControls: { desktop: false, mac: false, showControls: false, maximized: false, minimize: vi.fn(), toggleMaximize: vi.fn(), close: vi.fn() },
-  settings: { sidebarWidth: 300, setSidebarWidth: vi.fn(), theme: 'light', terminalTheme: 'default', systemRevision: 0 },
+  settings: { updateChannel: 'test', sidebarWidth: 300, setSidebarWidth: vi.fn(), theme: 'light', terminalTheme: 'default', systemRevision: 0 },
 }))
 
 vi.mock('@/components/Vault/VaultView', () => ({ VaultView: () => <input aria-label="密钥管理状态" /> }))
@@ -615,4 +615,47 @@ it('账号空间更换重挂载后保留设置分类', async () => {
   expect(host.querySelector('.settings-page-heading')?.textContent).toBe('云同步')
   await act(async () => root.render(<TooltipProvider><Layout key="next-workspace" /></TooltipProvider>))
   expect(host.querySelector('.settings-page-heading')?.textContent).toBe('云同步')
+})
+
+it('自动发现新版后直接下载，显示进度与速度，确认重启时不重复下载', async () => {
+  const platform = await import('@/lib/platform')
+  const capabilities = vi.spyOn(platform, 'getPlatformCapabilities').mockReturnValue({
+    ...platform.getPlatformCapabilities(), runtime: 'desktop', appUpdates: true,
+  })
+  const check = vi.fn().mockResolvedValue({ candidate: { channel: 'test', version: '1.2.3', notes: '更新说明', token: 'test' } })
+  let finish!: () => void
+  const download = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+  const install = vi.fn()
+  const on = vi.fn().mockReturnValue(vi.fn())
+  vi.stubGlobal('eizhu', { update: { check, download, install }, events: { on } })
+  vi.useFakeTimers()
+  try {
+    await render()
+    expect(sidebar().querySelector('.shell-update')).toBeNull()
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    const button = sidebar().querySelector<HTMLButtonElement>('.shell-sidebar-top .shell-update')!
+    expect(button.textContent).toBe('更新')
+    expect(button.querySelector('.shell-update-wave svg')).not.toBeNull()
+    await act(async () => button.click())
+    expect(host.querySelector('.settings-page')).toBeNull()
+    expect(download).toHaveBeenCalledExactlyOnceWith({ token: 'test' })
+    expect(button.querySelector('[role="progressbar"]')).not.toBeNull()
+    const report = on.mock.calls.find(([name]) => name === 'eizhu-update-progress')![1]
+    await act(async () => report({ token: 'test', phase: 'downloading', percent: 42, bytesPerSecond: 2097152 }))
+    expect(button.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('42')
+    expect(button.getAttribute('aria-label')).toContain('42% · 2.0 MB/s')
+    await hover(button, 'pointermove')
+    await act(async () => vi.advanceTimersByTimeAsync(350))
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('42% · 2.0 MB/s')
+    await act(async () => button.click())
+    await act(async () => finish())
+    expect(button.textContent).toBe('重启更新')
+    expect(install).not.toHaveBeenCalled()
+    await act(async () => button.click())
+    expect(install).toHaveBeenCalledExactlyOnceWith({ token: 'test' })
+    expect(check).toHaveBeenCalledOnce()
+    expect(download).toHaveBeenCalledOnce()
+  } finally {
+    capabilities.mockRestore()
+  }
 })

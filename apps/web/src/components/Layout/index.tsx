@@ -1,6 +1,7 @@
 import { Loading } from '@/components/ui/loading'
 import { lazy,Suspense,useCallback,useEffect,useRef,useState,type CSSProperties } from 'react'
 import { FolderOpen,FolderUp,KeyRound,PanelLeft,PanelLeftClose,PanelRight,Plus,Search,SquareTerminal,Waypoints,X } from 'lucide-react'
+import { SidebarUpdate } from './SidebarUpdate'
 import { AiIcon } from '@/lib/serverIcons'
 import { TunnelPrompts } from '@/components/Terminal/TunnelPrompts'
 import type { SettingsTab } from '@/components/SettingsDialog'
@@ -46,7 +47,7 @@ const SnippetDialog = lazy(() => import('@/components/Snippets/SnippetDialog').t
 export function Layout() {
   const { tabs, activeTabId } = useSessionStore()
   const { activePage, openSftp, openVault, openPortMapping } = useWorkspaceViewStore()
-  const { sidebarWidth, setSidebarWidth, terminalTheme } = useSettingsStore()
+  const { sidebarWidth, setSidebarWidth, terminalTheme, updateChannel } = useSettingsStore()
   const theme = useResolvedTheme()
   const splitActive = useTerminalLayoutStore((s) => s.tree?.type === 'split')
   const { collapsed: sidebarHidden, toggle: toggleSidebarVisibility, collapse: collapseSidebar, expand: expandSidebar } = useSplitSidebar(splitActive)
@@ -202,7 +203,10 @@ export function Layout() {
     <div className="shell-session-view" ref={sessionView} inert={settingsOpen} aria-hidden={settingsOpen || undefined}>
       <div ref={sidebarSpace} className={`shell-sidebar-space ${sidebarHidden ? 'is-collapsed' : ''} ${sidebarButtonMotion ? 'is-button-motion' : ''}`} style={{ width: sidebarHidden ? 0 : visibleSidebarWidth }}>
       <aside ref={sidebar} id="desktop-main-sidebar" className={`eizhu-sidebar shell-sidebar ${sidebarHidden && !preview.present ? 'collapsed' : ''} ${preview.present ? 'is-preview' : ''} ${preview.open ? 'is-preview-open' : ''} ${preview.instantCollapse ? 'is-preview-resting' : ''}`} style={{ width: preview.present ? DEFAULT_DESKTOP_SIDEBAR_WIDTH : visibleSidebarWidth }} aria-label="主导航" aria-hidden={!sidebarInteractive} inert={!sidebarInteractive} onPointerEnter={preview.enter} onPointerLeave={preview.leave}>
-        <div className="shell-sidebar-top" data-eizhu-drag-region={desktop || undefined}>{!sidebarHidden && topControls}</div>
+        <div className="shell-sidebar-top" data-eizhu-drag-region={desktop || undefined}>
+          {!sidebarHidden && topControls}
+          <SidebarUpdate channel={updateChannel} generation={workspaceGeneration()} />
+        </div>
         <nav className="shell-primary-nav" aria-label="功能导航">
           <Button variant="ghost" className={activePage === 'terminal' && (!tabs.length || !activeTab?.profileId) ? 'is-active' : ''} onClick={() => runDesktopAction('new')}><Plus size={16} /><span>新建连接</span><kbd>{mac ? '⇧⌘T' : 'Ctrl+Shift+T'}</kbd></Button>
           <Button variant="ghost" className={activePage === 'sftp' ? 'is-active' : ''} aria-current={activePage === 'sftp' ? 'page' : undefined} aria-controls="workspace-sftp" onClick={() => void openSftp()}><FolderUp size={16} /><span>SFTP 文件</span></Button>

@@ -1,21 +1,13 @@
 import { Progress } from '@/components/ui/progress'
-import type { UpdateDownloadProgress } from '@/lib/updater'
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const unit = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
-  const value = bytes / 1024 ** unit
-  return `${value.toFixed(unit === 0 || value >= 100 ? 0 : 1)} ${units[unit]}`
-}
+import { formatUpdateBytes, type UpdateDownloadProgress } from '@/lib/updater'
 
 export function UpdateProgressDetails({ progress }: { progress: UpdateDownloadProgress }) {
   const percent = progress.percent ?? 0
   const size = progress.totalBytes
-    ? `${formatBytes(progress.downloadedBytes)} / ${formatBytes(progress.totalBytes)}`
-    : formatBytes(progress.downloadedBytes)
+    ? `${formatUpdateBytes(progress.downloadedBytes)} / ${formatUpdateBytes(progress.totalBytes)}`
+    : formatUpdateBytes(progress.downloadedBytes)
   const speed = progress.bytesPerSecond > 0
-    ? `${formatBytes(progress.bytesPerSecond)}/s`
+    ? `${formatUpdateBytes(progress.bytesPerSecond)}/s`
     : '正在计算速度…'
   const downloaded = progress.percent === null
     ? size
