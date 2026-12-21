@@ -50,6 +50,7 @@ it('所有预设保留原配色，提示符与日志语义色达到 4.5:1 背景
     const background = luminance(theme.theme.background!)
     const colors = getTerminalHighlightColors(theme.id)
     expect(colors.rootPrompt).not.toBe(colors.prompt)
+    expect([colors.prompt, colors.rootPrompt]).not.toContain(colors.promptPath)
     for (const color of Object.values(colors)) {
       const foreground = luminance(color)
       expect((Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05)).toBeGreaterThanOrEqual(4.5)
@@ -78,7 +79,7 @@ it('提示符高亮与日志开关独立，命令和普通输出保留原配色'
   expect(text()).toBe(original)
 })
 
-it('按每条提示符上报的权限选择颜色，未上报权限的提示符使用绿色', async () => {
+it('按每条提示符上报的权限选择颜色，未上报权限的提示符使用蓝色', async () => {
   const rootText = 'root@host:~# '
   const rootPrompt = osc('A;eizhuPrivilege=root') + rootText + osc('B')
   await write(prompt + 'sudo -i\r\n' + osc('C'))
@@ -90,12 +91,27 @@ it('按每条提示符上报的权限选择颜色，未上报权限的提示符�
     const colors = getTerminalHighlightColors(theme)
     expect(color(0, 0)).toBe(colors.prompt)
     expect(color(1, 0)).toBe(colors.rootPrompt)
+    expect(color(1, 10)).toBe(colors.promptPath)
+    expect(color(1, 11)).toBe(colors.rootPrompt)
     expect(color(1, rootText.length)).toBeUndefined()
     expect(color(2, 0)).toBeUndefined()
     expect(color(3, 0)).toBe(colors.rootPrompt)
     expect(color(4, 0)).toBe(colors.prompt)
     expect(color(5, 0)).toBe(colors.prompt)
   }
+})
+
+it('路径单独补色，保留宽字符、空格、显式前景及命令原色', async () => {
+  await write(osc('A') + 'me@box:/中文 a/\x1b[35mb\x1b[0m$ ' + osc('B') + '/bin/sh\r\n'
+    + osc('C') + osc('A') + '[me@box work]$ ' + osc('B'))
+  const colors = getTerminalHighlightColors('default')
+  expect(color(0, 6)).toBe(colors.prompt)
+  for (const column of [7, 8, 11, 13, 14]) expect(color(0, column)).toBe(colors.promptPath)
+  expect(color(0, 15)).toBeUndefined()
+  expect(color(0, 16)).toBe(colors.prompt)
+  expect(color(0, 18)).toBeUndefined()
+  expect(color(1, 8)).toBe(colors.promptPath)
+  expect(color(1, 12)).toBe(colors.prompt)
 })
 
 it('长主机名换行、重排和回滚后仍高亮提示符，同样的文本出现在输出时保持原色', async () => {
@@ -108,6 +124,7 @@ it('长主机名换行、重排和回滚后仍高亮提示符，同样的文本�
 
   terminal.scrollToTop(); paint()
   expect(color(0, 0)).toBe(promptColor)
+  expect(color(1, host.length - 2 - 40)).toBe(getTerminalHighlightColors(options.theme).promptPath)
   expect(color(1, host.length - 1 - 40)).toBe(promptColor)
   expect(color(1, host.length + 1 - 40)).toBeUndefined()
   expect(color(2, 0)).toBeUndefined()

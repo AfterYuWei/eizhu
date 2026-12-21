@@ -22,6 +22,19 @@ interface Cell extends Position {
   color?: string
 }
 
+// Match common user@host:/dir, user@host ~/dir and [user@host dir] prompts.
+// The index map keeps wide and combined characters aligned with terminal cells.
+function highlightPath(text: string, characters: Cell[], color: string) {
+  const body = text.trimEnd().replace(/[$#%>❯]$/, '').trimEnd()
+  const match = /\[[^\s\]]+@[^\s\]]+\s+([^\]]+)(?=\])/.exec(body)
+    ?? /(?:^|[:\s[(])([~/].*)/.exec(body)
+  if (!match) return
+  const end = match.index + match[0].length
+  for (let i = end - match[1].length; i < end; i++) {
+    if (characters[i].color) characters[i].color = color
+  }
+}
+
 /** Presentation only: OSC boundaries identify shell input; terminal bytes are never rewritten. */
 export class TerminalHighlighting implements ITerminalAddon {
   private terminal?: Terminal
@@ -205,6 +218,13 @@ export class TerminalHighlighting implements ITerminalAddon {
     const cells: Cell[] = []
     const characters: Array<Cell | undefined> = []
     let text = ''
+    let promptText = ''
+    const promptCharacters: Cell[] = []
+    const finishPrompt = () => {
+      if (promptText) highlightPath(promptText, promptCharacters, colors.promptPath)
+      promptText = ''
+      promptCharacters.length = 0
+    }
     let next = 0
     for (let row = scanTop; row < scanBottom; row++) {
       if (!logs && region !== 'prompt' && region !== 'rootPrompt' && (regions[next]?.row ?? scanBottom) > row) continue
@@ -213,6 +233,7 @@ export class TerminalHighlighting implements ITerminalAddon {
       const width = this.wrappedWidth(buffer, row)
       for (let column = 0; column < width; column++) {
         while (next < regions.length && (regions[next].row < row || regions[next].row === row && regions[next].column <= column)) {
+          finishPrompt()
           region = regions[next++].region
         }
         // Require the end marker so an incomplete prompt cannot color later output.
@@ -225,7 +246,11 @@ export class TerminalHighlighting implements ITerminalAddon {
         const chars = source.getChars()
         const cell: Cell = { row, column, width: source.getWidth(), region,
           eligible: source.isFgDefault() && !source.isInvisible() && !source.isInverse() }
-        if (promptColor && cell.eligible && source.isBgDefault() && chars) cell.color = promptColor
+        if (promptColor) {
+          if (cell.eligible && source.isBgDefault() && chars) cell.color = promptColor
+          promptText += chars || ' '
+          for (let i = 0; i < Math.max(1, chars.length); i++) promptCharacters.push(cell)
+        }
         cells.push(cell)
         if (logs) {
           text += chars || ' '
@@ -233,6 +258,7 @@ export class TerminalHighlighting implements ITerminalAddon {
         }
       }
     }
+    finishPrompt()
     if (logs) {
       for (const match of text.matchAll(/\b(ERROR|FATAL|WARN|WARNING|INFO|DEBUG|TRACE)\b/g)) {
         const color = match[0] === 'ERROR' || match[0] === 'FATAL' ? colors.error
