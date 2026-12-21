@@ -578,6 +578,9 @@ export function TerminalPane({ tab, isActive, isVisible = isActive, onAskAi }: T
         if (!isVisible)
             return;
         fit();
+        // 行列数没变时 fit 不触发重绘，切回可见窗格也要刷新整个视口。
+        const terminal = getTerminal();
+        terminal?.refresh(0, terminal.rows - 1);
         let observerTimer: ReturnType<typeof setTimeout> | null = null;
         const observer = new ResizeObserver(() => {
             if (observerTimer)
@@ -594,7 +597,7 @@ export function TerminalPane({ tab, isActive, isVisible = isActive, onAskAi }: T
             if (observerTimer)
                 clearTimeout(observerTimer);
         };
-    }, [fit, isVisible]);
+    }, [fit, getTerminal, isVisible]);
     useEffect(() => { if (isActive && tab.profileId && tab.sessionId && !document.activeElement?.closest('[role="tablist"]'))
         getTerminal()?.focus(); }, [isActive, getTerminal, tab.profileId, tab.sessionId]);
     useEffect(() => {

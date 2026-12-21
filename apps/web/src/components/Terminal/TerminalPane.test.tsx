@@ -54,9 +54,9 @@ vi.mock('@/store/history', () => ({ useHistoryStore: { getState: () => ({ load: 
 vi.mock('@/components/Terminal/CompletionPanel', () => ({ CompletionPanel: () => null }))
 
 let host: HTMLDivElement, root: Root
-function View() {
+function View({ visible = false }: { visible?: boolean }) {
   const tab = useSessionStore((state) => state.tabs[0])
-  return tab ? <TerminalPane tab={tab} isActive={false} isVisible={false} /> : null
+  return tab ? <TerminalPane tab={tab} isActive={false} isVisible={visible} /> : null
 }
 const message = async (payload: SessionMessage) => act(async () => mocks.onMessage!(payload))
 beforeEach(async () => {
@@ -371,4 +371,16 @@ it('就绪后立即断开时，不会被上一条成功消息的收起计时隐�
   await act(async () => vi.advanceTimersByTime(700))
   expect(document.querySelector('.connection-retry-status')).not.toBeNull()
   expect(useSessionStore.getState().tabs[0].status).toBe('reconnecting')
+})
+
+it('切回同尺寸窗格也重绘全部可见行，隐藏时不刷新', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  const refresh = vi.fn()
+  mocks.terminal.getTerminal.mockReturnValue({ rows: 32, refresh })
+  await act(async () => root.render(<View visible />))
+  await act(async () => root.render(<View />))
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(0, 31)
+  await act(async () => root.render(<View visible />))
+  expect(refresh).toHaveBeenCalledTimes(2)
+  expect(refresh).toHaveBeenLastCalledWith(0, 31)
 })

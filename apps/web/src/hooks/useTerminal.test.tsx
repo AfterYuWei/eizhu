@@ -7,6 +7,8 @@ import { useTerminal } from './useTerminal'
 const terminal = vi.hoisted(() => ({
   readClipboard: vi.fn<() => Promise<string>>(),
   paste: vi.fn(),
+  clearTextureAtlas: vi.fn(),
+  refresh: vi.fn(),
   keyHandler: (_event: KeyboardEvent): boolean => true,
 }))
 vi.mock('@/lib/clipboard', () => ({ readClipboardText: terminal.readClipboard, writeClipboardText: vi.fn() }))
@@ -52,8 +54,8 @@ vi.mock('@xterm/xterm', () => ({
     onData() {}
     onResize() {}
     dispose() {}
-    clearTextureAtlas() {}
-    refresh() {}
+    clearTextureAtlas = terminal.clearTextureAtlas
+    refresh = terminal.refresh
   },
 }))
 
@@ -139,4 +141,10 @@ it('原生粘贴事件继续交给 xterm，不重复读取剪贴板', async () =
   await act(async () => host.querySelector('textarea')!.dispatchEvent(paste))
   expect(terminal.paste).toHaveBeenCalledExactlyOnceWith('native paste')
   expect(terminal.readClipboard).not.toHaveBeenCalled()
+})
+
+it('新增同字体终端时刷新自身，保留其他标签页共用的字形图集', async () => {
+  await act(async () => root.render(<><Test /><Test /></>))
+  expect(terminal.clearTextureAtlas).not.toHaveBeenCalled()
+  expect(terminal.refresh.mock.calls).toEqual([[0, 23], [0, 23]])
 })

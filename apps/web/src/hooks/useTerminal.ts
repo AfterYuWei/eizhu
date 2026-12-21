@@ -338,7 +338,8 @@ export function useTerminal(options: UseTerminalOptions) {
                 clearTimeout(resizeTimer);
             resizeTimer = setTimeout(() => {
                 resizeTimer = null;
-                fitAddon.fit();
+                if (containerRef.current?.getClientRects().length)
+                    fitAddon.fit();
             }, 100);
         };
         window.addEventListener('resize', handleResize);
@@ -411,13 +412,11 @@ export function useTerminal(options: UseTerminalOptions) {
         const refreshFontMetrics = () => {
             if (cancelled)
                 return;
-            // fit() reuses cached character metrics, and xterm ignores unchanged
-            // options. Equivalent CSS whitespace forces a public-API remeasure
-            // without changing the user's font size or resizing the buffer first.
+            // xterm 按 fontFamily 原字符串共享 WebGL 字形图集。用 CSS 等价的尾空格
+            // 触发重新测量，并让字体就绪的终端共用新图集。清空共享图集会使其他
+            // 标签页缓存的字形坐标失效，即使再次 refresh 也可能显示错字。
             updateFontAndFit(() => {
                 terminal.options.fontFamily = `${family} `;
-                terminal.options.fontFamily = family;
-                terminal.clearTextureAtlas();
             });
             terminal.refresh(0, terminal.rows - 1);
             onResizeRef.current?.(terminal.cols, terminal.rows);
